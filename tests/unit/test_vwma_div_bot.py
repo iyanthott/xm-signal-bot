@@ -10,15 +10,20 @@ import pytest
 from test_trader import FakeMT5  # bare import: pytest adds each test file's dir to sys.path
 
 from trading_signal_bot.models import Scenario
+from trading_signal_bot.remote_settings import FetchResult
 from trading_signal_bot.trader import DemoTrader, TradeConfig
 from trading_signal_bot.vwma_div_bot import (
     VwmaDivBot,
     VwmaDivConfig,
+    _apply_remote_overrides,
+    _load_remote_overrides,
     confirmations_15m,
     core_5m_signal,
     h1_bias,
     load_vwma_div_config,
+    poll_goldmine_settings,
     swing_stop,
+    validate_goldmine_remote_settings,
 )
 
 # ---------------------------------------------------------------- synthetic OHLC fixtures
@@ -308,3 +313,168 @@ def test_manage_open_trades_drops_mgmt_entry_for_a_position_closed_elsewhere(tmp
     trader.poll_closed()  # this is what actually drops it from trader's own tracked positions
     bot._manage_open_trades()
     assert str(ticket) not in bot._state["trade_mgmt"]
+
+
+# ---------------------------------------------------------------- website settings (Goldmine)
+
+
+def test_apply_remote_overrides_maps_each_field_to_its_env_var() -> None:
+    overrides = {
+        "enabled": False,
+        "riskPct": 1.25,
+        "minAdditionalConfirmations": 2,
+        "pendingTimeoutMinutes": 30,
+        "dailyLossPct": 3.5,
+    }
+    merged = _apply_remote_overrides({"XM_VWMADIV_RISK_PCT": "0.75"}, overrides=overrides)
+    assert merged["XM_VWMADIV_ENABLED"] == "0"
+    assert merged["XM_VWMADIV_RISK_PCT"] == "1.25"
+    assert merged["XM_VWMADIV_MIN_CONFIRMATIONS"] == "2"
+    assert merged["XM_VWMADIV_PENDING_TIMEOUT_MIN"] == "30"
+    assert merged["XM_VWMADIV_DAILY_LOSS_PCT"] == "3.5"
+
+
+def test_apply_remote_overrides_leaves_env_untouched_when_no_override_present() -> None:
+    merged = _apply_remote_overrides({"XM_VWMADIV_RISK_PCT": "0.75"}, overrides={})
+    assert merged == {"XM_VWMADIV_RISK_PCT": "0.75"}
+
+
+def test_load_vwma_div_config_honors_remote_overrides_end_to_end() -> None:
+    env = _apply_remote_overrides(
+        {"XM_VWMADIV_ENABLED": "0"},
+        overrides={"enabled": True, "riskPct": 1.5, "minAdditionalConfirmations": 3, "pendingTimeoutMinutes": 45, "dailyLossPct": 4.0},
+    )
+    cfg, trade = load_vwma_div_config(env)
+    assert trade.enabled is True
+    assert trade.risk_pct == pytest.approx(1.5)
+    assert cfg.min_additional_confirmations == 3
+    assert cfg.pending_timeout_minutes == pytest.approx(45)
+    assert trade.daily_loss_pct == pytest.approx(4.0)
+
+
+def test_load_remote_overrides_missing_file_is_empty(tmp_path) -> None:
+    assert _load_remote_overrides(tmp_path / "does_not_exist.json") == {}
+
+
+def test_load_remote_overrides_malformed_file_is_empty(tmp_path) -> None:
+    path = tmp_path / "state.json"
+    path.write_text("not json", encoding="utf-8")
+    assert _load_remote_overrides(path) == {}
+
+
+def test_validate_goldmine_remote_settings_accepts_a_valid_payload() -> None:
+    raw = {
+        "schemaVersion": 1, "enabled": True, "riskPct": 1.0,
+        "minAdditionalConfirmations": 2, "pendingTimeoutMinutes": 20, "dailyLossPct": 3.0,
+    }
+    validated = validate_goldmine_remote_settings(raw)
+    assert validated == {
+        "enabled": True, "riskPct": 1.0, "minAdditionalConfirmations": 2.0,
+        "pendingTimeoutMinutes": 20.0, "dailyLossPct": 3.0,
+    }
+
+
+def test_validate_goldmine_remote_settings_rejects_not_a_dict() -> None:
+    with pytest.raises(ValueError, match="not an object"):
+        validate_goldmine_remote_settings([1, 2, 3])
+
+
+def test_validate_goldmine_remote_settings_rejects_wrong_schema_version() -> None:
+    with pytest.raises(ValueError, match="schemaVersion"):
+        validate_goldmine_remote_settings({"schemaVersion": 2})
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("riskPct", 5.0),
+        ("riskPct", 0.0),
+        ("minAdditionalConfirmations", 5),
+        ("minAdditionalConfirmations", -1),
+        ("pendingTimeoutMinutes", 0),
+        ("pendingTimeoutMinutes", 200),
+        ("dailyLossPct", 0.1),
+        ("dailyLossPct", 20),
+    ],
+)
+def test_validate_goldmine_remote_settings_rejects_out_of_range(key: str, value: float) -> None:
+    raw = {
+        "schemaVersion": 1, "enabled": True, "riskPct": 1.0,
+        "minAdditionalConfirmations": 1, "pendingTimeoutMinutes": 15, "dailyLossPct": 2.0,
+    }
+    raw[key] = value
+    with pytest.raises(ValueError, match=key):
+        validate_goldmine_remote_settings(raw)
+
+
+def test_validate_goldmine_remote_settings_rejects_non_bool_enabled() -> None:
+    raw = {
+        "schemaVersion": 1, "enabled": "yes", "riskPct": 1.0,
+        "minAdditionalConfirmations": 1, "pendingTimeoutMinutes": 15, "dailyLossPct": 2.0,
+    }
+    with pytest.raises(ValueError, match="enabled"):
+        validate_goldmine_remote_settings(raw)
+
+
+class FakeSettingsClient:
+    def __init__(self, fetch_result: FetchResult) -> None:
+        self._fetch_result = fetch_result
+        self.reports: list[tuple[int, str | None, int | None]] = []
+
+    def fetch(self, have_version: int | None) -> FetchResult:
+        return self._fetch_result
+
+    def report(self, running_version: int, error: str | None = None, rejected_version: int | None = None) -> bool:
+        self.reports.append((running_version, error, rejected_version))
+        return True
+
+
+def test_poll_goldmine_settings_unchanged_does_nothing(tmp_path) -> None:
+    client = FakeSettingsClient(FetchResult("unchanged", version=3))
+    state_path = tmp_path / "state.json"
+    msgs: list[str] = []
+    applied = poll_goldmine_settings(client, state_path, lambda m: msgs.append(m) or True)
+    assert applied is False
+    assert not state_path.exists()
+    assert client.reports == []
+    assert msgs == []
+
+
+def test_poll_goldmine_settings_error_does_nothing(tmp_path) -> None:
+    client = FakeSettingsClient(FetchResult("error", message="website unreachable"))
+    state_path = tmp_path / "state.json"
+    applied = poll_goldmine_settings(client, state_path, lambda m: True)
+    assert applied is False
+    assert not state_path.exists()
+    assert client.reports == []
+
+
+def test_poll_goldmine_settings_applies_a_valid_new_version(tmp_path) -> None:
+    raw = {
+        "schemaVersion": 1, "enabled": False, "riskPct": 1.1,
+        "minAdditionalConfirmations": 2, "pendingTimeoutMinutes": 25, "dailyLossPct": 3.0,
+    }
+    client = FakeSettingsClient(FetchResult("new", version=2, settings=raw))
+    state_path = tmp_path / "state.json"
+    msgs: list[str] = []
+    applied = poll_goldmine_settings(client, state_path, lambda m: msgs.append(m) or True)
+    assert applied is True
+    stored = _load_remote_overrides(state_path)
+    assert stored["riskPct"] == 1.1
+    assert stored["enabled"] is False
+    assert client.reports == [(2, None, None)]
+    assert any("v2" in m for m in msgs)
+
+
+def test_poll_goldmine_settings_rejects_an_invalid_new_version_and_reports_it(tmp_path) -> None:
+    bad = {"schemaVersion": 1, "enabled": True, "riskPct": 99, "minAdditionalConfirmations": 1, "pendingTimeoutMinutes": 15, "dailyLossPct": 2.0}
+    client = FakeSettingsClient(FetchResult("new", version=5, settings=bad))
+    state_path = tmp_path / "state.json"
+    applied = poll_goldmine_settings(client, state_path, lambda m: True)
+    assert applied is False
+    assert not state_path.exists()
+    assert len(client.reports) == 1
+    running_version, error, rejected_version = client.reports[0]
+    assert running_version == 0
+    assert error is not None and "riskPct" in error
+    assert rejected_version == 5

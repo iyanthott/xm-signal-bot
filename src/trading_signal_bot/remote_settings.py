@@ -81,16 +81,22 @@ class FetchResult:
 
 
 class RemoteSettingsClient:
-    def __init__(self, cfg: RemoteConfig, session: requests.Session | None = None) -> None:
+    def __init__(
+        self,
+        cfg: RemoteConfig,
+        session: requests.Session | None = None,
+        settings_path: str = SETTINGS_PATH,
+    ) -> None:
         self._cfg = cfg
         self._http = session or requests.Session()
         self._headers = {"Authorization": f"Bearer {cfg.token}", "Accept": "application/json"}
+        self._settings_path = settings_path
 
     def fetch(self, have_version: int | None) -> FetchResult:
         params = {"have": str(have_version)} if have_version is not None else None
         try:
             resp = self._http.get(
-                self._cfg.base_url + SETTINGS_PATH,
+                self._cfg.base_url + self._settings_path,
                 headers=self._headers,
                 params=params,
                 timeout=self._cfg.timeout_seconds,

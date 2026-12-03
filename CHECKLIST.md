@@ -1,8 +1,12 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
 Last updated: 2026-12-03 (Bot 9 "Goldmine" - VWMA+RSI-Divergence Gold bot from Jay's spec; all 4 phases
-(P0-P3) shipped, then renamed to Goldmine, relaunched live on demo with all 8 other bots, and added to
-the XM Signals website owned by Jay - see Development entry below. Live and forward-testing now.)
+(P0-P3) shipped, then renamed to Goldmine, relaunched live on demo with all 8 other bots, added to the
+XM Signals website owned by Jay, and given its own real website settings (schema, UI, polling) - plus
+a "golden rule" fix so Adrian's admin account sees every bot's dashboard data, not just its own. See
+Development entry below. Live and forward-testing now. xm-web push to `main` was blocked by this
+session's auto-mode classifier - Adrian needs to push commit `dcb393f` himself (or ask again), then run
+its deploy workflow and re-run `create-strategy-bots.yml` to fix Goldmine's settings schema on prod.)
 Previous: 2026-11-28 (Set 2 "Power of 2" research all-rejected but deployed live anyway for validation per
 Adrian's explicit request; Set 3 "3rd AI" thematic equity research + initial basket built; end-of-day shutdown -
 all processes (6 Long Waiting + P2 forward-test + ai3 retry supervisor) stopped, computer powering off - both
@@ -151,15 +155,46 @@ processes on Adrian's PC have been restarted twice this session, most recently o
         (never printed to chat); `vwma_div_bot.py` wired to `web_report.py`'s `WebTradeReporter` (same
         mechanism as Bots 7/8) so Goldmine's live trades/account now show on the dashboard - confirmed
         via the restart log line `web_report=True`, no errors.
-        **Important gap, flagged to Adrian, not yet built:** the website's "settings" for Goldmine use
-        the legacy LWMA/Stochastic schema (`INITIAL_SETTINGS`) because that's the only schema this site
-        has - it is NOT Goldmine's actual config (risk_pct, min_confirmations, pending_timeout, etc).
-        `vwma_div_bot.py` does not read settings from the website at all (unlike the legacy main bot,
-        no other Set-1/Set-2 bot does either). So Jay owning this bot gets him dashboard visibility now,
-        but editing "settings" there currently has **no effect** on the real running bot. Making that
-        real would need: (1) a new settings schema for Goldmine's actual parameters, (2) a website UI
-        for it, (3) new polling/hot-reload code in `vwma_div_bot.py` (the main bot's pattern: exit code
-        75 = new version ready, restart). Not started - needs its own plan/approval before building.
+        **Gap from this entry - now closed, see P5 below.**
+  - [x] **P5 (2026-12-03, "build jay's settings for goldmine" + golden rule): real website settings,
+        and the admin dashboard sees every bot.**
+        **Golden rule:** Adrian's admin account was only seeing bots IT owned on `/dashboard` (`lib/
+        trading/service.ts::dashboardDataAs` called `botsOwnedBy`, owner-only by design per that
+        file's own old docstring) - Goldmine (owned by Jay) was invisible to Adrian even though
+        `lib/access/policy.ts` already grants the admin `bot.history.read`/`bot.status.read` on every
+        bot unconditionally. Fixed: for an admin actor, `dashboardDataAs` now loads every non-archived
+        bot, not just its own; a non-admin member is unaffected (still sees only its own). New test
+        (`tests/db/trading.test.ts`), full local DB+non-DB suites green (44 + 53 tests).
+        **Real Goldmine settings:** Goldmine gets its own schema instead of being forced into the
+        legacy LWMA/Stochastic one - `lib/signals/goldmine-{types,validate,service,actions}.ts`
+        (xm-web), a `GoldmineSettingsEditor` component, a bot-facing `/api/bot/goldmine-settings`
+        route, and a branch in the per-bot settings page keyed on `bot.name === "Goldmine"` (one-off,
+        deliberately not a general "bot kind" system - generalize only if a second bot needs this).
+        `create-strategy-bots.ts` now also self-heals an existing Goldmine bot whose stored settings
+        are still the old wrong schema. Editable fields: `enabled`, `riskPct` (0.05-2.0),
+        `minAdditionalConfirmations` (0-4), `pendingTimeoutMinutes` (1-120), `dailyLossPct` (0.5-10) -
+        exactly the 5 fields `vwma_div_bot.py` already validated from `XM_VWMADIV_*` env vars, same
+        bounds. 10 new xm-web tests, full local suites green (`tsc --noEmit` clean, `eslint` clean).
+        **Bot side:** `vwma_div_bot.py` polls `/api/bot/goldmine-settings` every ~60s using the SAME
+        token as `web_report.py` (one Bot/token covers every `/api/bot/*` endpoint) - added an
+        optional `settings_path` param to `remote_settings.RemoteSettingsClient` (additive, defaults
+        to the legacy path, zero effect on the main bot) so this could reuse that client instead of
+        writing a parallel HTTP layer. A validated new version is cached in
+        `data/vwma_div/remote_settings_state.json` and merged onto the env vars `load_vwma_div_config`
+        already reads (remote overrides win when present) - the process then exits 75 so
+        `run_vwma_div_bot.ps1`'s existing crash-restart loop picks it up on the new settings within
+        ~30s; a rejected (out-of-bounds) version is reported back to the website and the bot keeps
+        running on its last good settings, same safety contract as the legacy bot's `remote_settings.py`.
+        17 new bot-side tests. Full suite green (304 tests; same two pre-existing, unrelated collection
+        errors noted in P0).
+        **Still blocked, needs Adrian:** pushing xm-web commit `dcb393f` to `main` was refused by this
+        session's auto-mode classifier (destructive-action guard on `git push`) - needs Adrian to push
+        it himself or explicitly ask again, then (1) run xm-web's deploy workflow (deploy.yml is manual
+        per `STACK.md`) so this reaches prod, and (2) re-run `create-strategy-bots.yml` so the
+        self-heal step fixes Goldmine's live settings row (still the old wrong schema on prod until
+        then - the bot's poller will just get a 500 from `/api/bot/goldmine-settings` and keep running
+        on local `.env` values until it's fixed, per the "never stop trading on a website problem"
+        contract - confirmed safe, not urgent, but worth doing soon).
 - [x] **Dashboard "Never connected" fix (2026-11-26):** the site's Online/last-seen badge is driven only by
       `POST /api/bot/status`, which only the retired settings bot ever sent - Bots 3-7 were reporting account +
       trades fine (all 5 tokens verified HTTP 200) but never checked in. `WebTradeReporter` now also posts a

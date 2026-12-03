@@ -66,6 +66,9 @@ from trading_signal_bot.models import Direction, Scenario, Signal
 from trading_signal_bot.trader import DemoTrader, TradeConfig
 
 VWMA_DIV_MAGIC = 570039
+GOLDMINE_SCHEMA_VERSION = 1
+GOLDMINE_REMOTE_SETTINGS_PATH = "/api/bot/goldmine-settings"
+REMOTE_STATE_FILE = Path("data/vwma_div/remote_settings_state.json")
 LOG = logging.getLogger("VwmaDivBot")
 
 
@@ -101,7 +104,76 @@ def _flag(raw: str | None) -> bool:
     return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+# Website -> env-var-name mapping for the fields Jay can edit on the XM Signals dashboard
+# (see xm-web lib/signals/goldmine-types.ts). Values already applied from a previous poll are cached
+# in REMOTE_STATE_FILE and take priority over the raw env vars below - see _apply_remote_overrides.
+_REMOTE_SETTINGS_ENV_MAP: dict[str, str] = {
+    "enabled": "XM_VWMADIV_ENABLED",
+    "riskPct": "XM_VWMADIV_RISK_PCT",
+    "minAdditionalConfirmations": "XM_VWMADIV_MIN_CONFIRMATIONS",
+    "pendingTimeoutMinutes": "XM_VWMADIV_PENDING_TIMEOUT_MIN",
+    "dailyLossPct": "XM_VWMADIV_DAILY_LOSS_PCT",
+}
+
+
+def _load_remote_state(path: Path = REMOTE_STATE_FILE) -> dict[str, Any]:
+    try:
+        return dict(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
+
+
+def _load_remote_overrides(path: Path = REMOTE_STATE_FILE) -> dict[str, Any]:
+    return dict(_load_remote_state(path).get("settings", {}))
+
+
+def _apply_remote_overrides(
+    env: Mapping[str, str | None], overrides: Mapping[str, Any] | None = None
+) -> dict[str, str | None]:
+    resolved = overrides if overrides is not None else _load_remote_overrides()
+    merged = dict(env)
+    for remote_key, env_key in _REMOTE_SETTINGS_ENV_MAP.items():
+        if remote_key not in resolved:
+            continue
+        value = resolved[remote_key]
+        merged[env_key] = "1" if value is True else "0" if value is False else str(value)
+    return merged
+
+
+def validate_goldmine_remote_settings(raw: Any) -> dict[str, Any]:
+    """Mirrors xm-web's parseGoldmineSettings bounds exactly. Raises ValueError on anything malformed."""
+    if not isinstance(raw, dict):
+        raise ValueError("settings payload is not an object")
+    if raw.get("schemaVersion") != GOLDMINE_SCHEMA_VERSION:
+        raise ValueError(
+            f"unsupported schemaVersion {raw.get('schemaVersion')!r} (bot understands {GOLDMINE_SCHEMA_VERSION})"
+        )
+
+    def _bool(key: str) -> bool:
+        value = raw.get(key)
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be a boolean")
+        return value
+
+    def _num(key: str, lo: float, hi: float) -> float:
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"{key} must be a number")
+        if not (lo <= value <= hi):
+            raise ValueError(f"{key} must be between {lo} and {hi}")
+        return float(value)
+
+    return {
+        "enabled": _bool("enabled"),
+        "riskPct": _num("riskPct", 0.05, 2.0),
+        "minAdditionalConfirmations": _num("minAdditionalConfirmations", 0, 4),
+        "pendingTimeoutMinutes": _num("pendingTimeoutMinutes", 1.0, 120.0),
+        "dailyLossPct": _num("dailyLossPct", 0.5, 10.0),
+    }
+
+
 def load_vwma_div_config(env: Mapping[str, str | None]) -> tuple[VwmaDivConfig, TradeConfig]:
+    env = _apply_remote_overrides(env)
     def num(name: str, default: float, lo: float, hi: float) -> float:
         raw = env.get(name)
         if raw in (None, ""):
@@ -439,9 +511,37 @@ class VwmaDivBot:
             LOG.exception("could not save vwma_div state")
 
 
+# ---------------------------------------------------------------- remote settings (from the website)
+def poll_goldmine_settings(client: Any, state_path: Path, notify: Callable[[str], bool]) -> bool:
+    """One poll cycle against /api/bot/goldmine-settings. Returns True if a new version was applied
+    (the caller should exit so the supervisor script restarts the process onto it)."""
+    state = _load_remote_state(state_path)
+    have_version = state.get("version")
+    result = client.fetch(have_version)
+    if result.kind == "unchanged":
+        return False
+    if result.kind == "error":
+        LOG.warning("Goldmine settings poll failed: %s", result.message)
+        return False
+    try:
+        validated = validate_goldmine_remote_settings(result.settings)
+    except ValueError as exc:
+        LOG.error("rejected remote Goldmine settings v%s: %s", result.version, exc)
+        client.report(have_version or 0, error=str(exc), rejected_version=result.version)
+        return False
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({"version": result.version, "settings": validated}, indent=1), encoding="utf-8"
+    )
+    client.report(result.version)
+    notify(f"[GOLDMINE] New settings v{result.version} from the website - restarting to apply them.")
+    return True
+
+
 # ---------------------------------------------------------------- process entry point
 def main() -> None:
     from trading_signal_bot.mt5_client import _load_mt5_module
+    from trading_signal_bot.remote_settings import RemoteConfig, RemoteSettingsClient
     from trading_signal_bot.settings import load_secrets
     from trading_signal_bot.telegram_notifier import TelegramNotifier
     from trading_signal_bot.utils import setup_logging, single_instance_lock
@@ -482,6 +582,15 @@ def main() -> None:
 
     report_cfg = load_web_report_config(os.environ, "XM_VWMADIV_WEB_TOKEN")
     reporter = WebTradeReporter(report_cfg) if report_cfg else None
+    # Same token as the trade reporter: one Bot/token on the website covers every /api/bot/* endpoint.
+    settings_client = (
+        RemoteSettingsClient(
+            RemoteConfig(base_url=report_cfg.base_url, token=report_cfg.token),
+            settings_path=GOLDMINE_REMOTE_SETTINGS_PATH,
+        )
+        if report_cfg
+        else None
+    )
     trader = DemoTrader(
         trade_cfg, mt5, lambda s: cfg.broker_symbol if s == cfg.symbol else s, tg.send_text,
         on_closed=reporter.on_closed if reporter else None,
@@ -506,6 +615,7 @@ def main() -> None:
         )
         last_beat = 0.0
         last_report = 0.0
+        last_settings_poll = 0.0
         while not stop["flag"]:
             if mt5.terminal_info() is None:
                 LOG.error("MT5 connection lost; reconnecting")
@@ -514,6 +624,10 @@ def main() -> None:
             if reporter is not None and time.time() - last_report > 60:
                 reporter.report(trader, mt5)
                 last_report = time.time()
+            if settings_client is not None and time.time() - last_settings_poll > 60:
+                if poll_goldmine_settings(settings_client, REMOTE_STATE_FILE, tg.send_text):
+                    raise SystemExit(75)  # the supervisor script restarts us onto the new settings
+                last_settings_poll = time.time()
             if time.time() - last_beat > 3600:
                 LOG.info("heartbeat ok open_trades=%d", len(trader.open_trades()))
                 last_beat = time.time()
