@@ -1,8 +1,8 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-03 (Bot 9 - VWMA+RSI-Divergence Gold bot from Jay's spec, plan approved in-session;
-all 4 phases (P0-P3) shipped this session - see Development entry below. Code is ready; NOT yet
-running - Adrian still needs to do the manual launch steps P3 lists before it forward-tests live.)
+Last updated: 2026-12-03 (Bot 9 "Goldmine" - VWMA+RSI-Divergence Gold bot from Jay's spec; all 4 phases
+(P0-P3) shipped, then renamed to Goldmine, relaunched live on demo with all 8 other bots, and added to
+the XM Signals website owned by Jay - see Development entry below. Live and forward-testing now.)
 Previous: 2026-11-28 (Set 2 "Power of 2" research all-rejected but deployed live anyway for validation per
 Adrian's explicit request; Set 3 "3rd AI" thematic equity research + initial basket built; end-of-day shutdown -
 all processes (6 Long Waiting + P2 forward-test + ai3 retry supervisor) stopped, computer powering off - both
@@ -83,7 +83,10 @@ processes on Adrian's PC have been restarted twice this session, most recently o
       13 unit tests. **Dashboard:** GAP added to xm-web `create-strategy-bots.ts` (xm-web `8fa6389`), workflow
       run 45761832255 created Bot "GAP" + token (others untouched), token in `.env` as `XM_GAP_WEB_TOKEN`
       (never committed), Bot 8 running with `web_report=True`.
-- [ ] Bot 9 — VWMA+RSI-Divergence Gold bot (magic 570039, `data/vwma_div/`), `[VWMA]` (2026-12-03, from Jay's
+- [x] Bot 9 "Goldmine" — VWMA+RSI-Divergence Gold bot (magic 570039, `data/vwma_div/`), `[GOLDMINE]`
+      (renamed from `[VWMADIV]` 2026-12-03 - internal module name `vwma_div_bot.py`, env var prefix
+      `XM_VWMADIV_*`, magic number and `data/vwma_div/` dir were all left as-is, only the Telegram
+      label/log text/display name changed, to avoid churn on a bot that was already live). From Jay's
       spec: VWMA200 trend filter + RSI(14) divergence + dynamic channel S/R on XAUUSD, full
       engulfing/MSS/FVG confirmation stack, full 1H/15M/5M/1M multi-timeframe pipeline, forward-test/demo
       only - all approved in-session per direct-approval convention, same as other bots here). Dynamic
@@ -136,6 +139,27 @@ processes on Adrian's PC have been restarted twice this session, most recently o
         this was never checked against the real terminal, only unit-tested with synthetic data; (4)
         xm-web dashboard wiring (`create-strategy-bots.ts` + a Bot 9 token) was NOT done - that touches
         a different repo/live GitHub Actions workflow and needs Adrian's go-ahead first.
+  - [x] **P4 (2026-12-03, Adrian's go-ahead): launched live + wired to the website, owned by Jay.**
+        Relaunched all 9 bots together (the 8 existing Long Waiting/P2/ai3 processes plus Goldmine) on
+        the demo account (318967331, XMGlobal-MT5 7) after starting MT5 fresh - clean start confirmed
+        in every log, no errors. **Website:** `xm-web` `scripts/create-strategy-bots.ts` extended to
+        also create a "Goldmine" `Bot` row **owned by Jay, not Adrian** (`420767b`, pushed to `main`,
+        `create-strategy-bots.yml` run 47071821484) - per the W5 access policy
+        (`lib/access/policy.ts`), `bot.settings.write` is **owner-only**; a bot merely *shared* to Jay
+        as a viewer would never get settings access at all, so ownership (not sharing) is what "this is
+        his bot" actually requires in this system. Token written to `.env` as `XM_VWMADIV_WEB_TOKEN`
+        (never printed to chat); `vwma_div_bot.py` wired to `web_report.py`'s `WebTradeReporter` (same
+        mechanism as Bots 7/8) so Goldmine's live trades/account now show on the dashboard - confirmed
+        via the restart log line `web_report=True`, no errors.
+        **Important gap, flagged to Adrian, not yet built:** the website's "settings" for Goldmine use
+        the legacy LWMA/Stochastic schema (`INITIAL_SETTINGS`) because that's the only schema this site
+        has - it is NOT Goldmine's actual config (risk_pct, min_confirmations, pending_timeout, etc).
+        `vwma_div_bot.py` does not read settings from the website at all (unlike the legacy main bot,
+        no other Set-1/Set-2 bot does either). So Jay owning this bot gets him dashboard visibility now,
+        but editing "settings" there currently has **no effect** on the real running bot. Making that
+        real would need: (1) a new settings schema for Goldmine's actual parameters, (2) a website UI
+        for it, (3) new polling/hot-reload code in `vwma_div_bot.py` (the main bot's pattern: exit code
+        75 = new version ready, restart). Not started - needs its own plan/approval before building.
 - [x] **Dashboard "Never connected" fix (2026-11-26):** the site's Online/last-seen badge is driven only by
       `POST /api/bot/status`, which only the retired settings bot ever sent - Bots 3-7 were reporting account +
       trades fine (all 5 tokens verified HTTP 200) but never checked in. `WebTradeReporter` now also posts a

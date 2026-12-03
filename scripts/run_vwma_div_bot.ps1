@@ -1,6 +1,7 @@
 <#
-  Bot 9 - VWMA200 + RSI Divergence (Gold): Jay's multi-timeframe spec on XAUUSD, forward-test/demo only.
-  Its own magic number (570039), Telegram label [VWMADIV]. Runs alongside the other bots.
+  Bot 9 "Goldmine" - VWMA200 + RSI Divergence (Gold): Jay's multi-timeframe spec on XAUUSD, forward-test/demo only.
+  Jay's own bot (owned by him on the XM Signals dashboard). Its own magic number (570039),
+  Telegram label [GOLDMINE]. Runs alongside the other bots.
     cd D:\Claude\XM\trading-signal-bot ; .\scripts\run_vwma_div_bot.ps1
   Pause trading instantly: create data\vwma_div\TRADING_PAUSED
 #>

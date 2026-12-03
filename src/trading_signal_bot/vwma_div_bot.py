@@ -1,4 +1,5 @@
-"""Bot 9 - VWMA200 + RSI Divergence (Gold): Jay's multi-timeframe spec, forward-tested on XAUUSD.
+"""Bot 9 "Goldmine" - VWMA200 + RSI Divergence (Gold): Jay's multi-timeframe spec, forward-tested on XAUUSD.
+Jay's own bot (owned by him on the XM Signals dashboard, not Adrian) - see CHECKLIST.md.
 
 Rules (from Jay's PDF spec, plan approved 2026-12-03):
   bias   : 1H VWMA200 trend must not oppose the direction (flat/rising for BUY, flat/falling for SELL)
@@ -130,7 +131,7 @@ def load_vwma_div_config(env: Mapping[str, str | None]) -> tuple[VwmaDivConfig, 
         state_file=Path(env.get("XM_VWMADIV_TRADE_STATE_FILE") or "data/vwma_div/trades.json"),
         magic=int(num("XM_VWMADIV_MAGIC", VWMA_DIV_MAGIC, 1, 2_000_000_000)),
         scenarios=frozenset({Scenario.VWMA_DIV_BUY, Scenario.VWMA_DIV_SELL}),
-        label="[VWMADIV]",
+        label="[GOLDMINE]",
         risk_cap_pct=num("XM_RISK_CAP_PCT", 5.0, 0.0, 100.0),
     )
     return cfg, trade
@@ -299,7 +300,7 @@ class VwmaDivBot:
             "sl": sl,
         }
         self.notify(
-            f"[VWMADIV] SETUP ARMED {cfg.symbol} {direction}: VWMA200+RSI-divergence confirmed on 5M "
+            f"[GOLDMINE] SETUP ARMED {cfg.symbol} {direction}: VWMA200+RSI-divergence confirmed on 5M "
             f"({extra} extra confirmation(s), bias {bias}); waiting for a 1M precision entry."
         )
         return True
@@ -312,7 +313,7 @@ class VwmaDivBot:
         if datetime.now(timezone.utc) - armed_at > timedelta(minutes=self.config.pending_timeout_minutes):
             self._state["pending"] = None
             self.notify(
-                f"[VWMADIV] SETUP EXPIRED {self.config.symbol} {pending['direction']}: "
+                f"[GOLDMINE] SETUP EXPIRED {self.config.symbol} {pending['direction']}: "
                 "no 1M confirmation in time."
             )
             return
@@ -337,7 +338,7 @@ class VwmaDivBot:
         now = datetime.now(timezone.utc)
         scenario = Scenario.VWMA_DIV_BUY if is_buy else Scenario.VWMA_DIV_SELL
         self.notify(
-            f"[VWMADIV] SIGNAL {self.config.symbol} {direction} (VWMA200+RSI-divergence, 1M precision entry)\n"
+            f"[GOLDMINE] SIGNAL {self.config.symbol} {direction} (VWMA200+RSI-divergence, 1M precision entry)\n"
             f"Entry ~{entry_price:.2f} | SL {sl:.2f} ({dist:.2f} pts)\n"
             "Plan: TP1 1R / TP2 2R / TP3 3R - 50% off + breakeven at TP1, trail after TP2."
         )
@@ -400,12 +401,12 @@ class VwmaDivBot:
                 t.ticket, m["entry"]
             ):
                 m["breakeven_done"] = True
-                self.notify(f"[VWMADIV] BREAKEVEN {self.config.symbol} ticket {t.ticket}: SL moved to entry.")
+                self.notify(f"[GOLDMINE] BREAKEVEN {self.config.symbol} ticket {t.ticket}: SL moved to entry.")
 
             hit_tp2 = price >= m["tp2"] if is_buy else price <= m["tp2"]
             if hit_tp2 and not m["trailing_active"]:
                 m["trailing_active"] = True
-                self.notify(f"[VWMADIV] TRAILING ACTIVE {self.config.symbol} ticket {t.ticket} (past TP2).")
+                self.notify(f"[GOLDMINE] TRAILING ACTIVE {self.config.symbol} ticket {t.ticket} (past TP2).")
 
             if m["trailing_active"]:
                 candidate = price - r if is_buy else price + r
@@ -477,8 +478,13 @@ def main() -> None:
         chat_id=secrets.telegram_chat_id,
         failed_queue_file=Path("data/vwma_div/failed_messages.json"),
     )
+    from trading_signal_bot.web_report import WebTradeReporter, load_web_report_config
+
+    report_cfg = load_web_report_config(os.environ, "XM_VWMADIV_WEB_TOKEN")
+    reporter = WebTradeReporter(report_cfg) if report_cfg else None
     trader = DemoTrader(
-        trade_cfg, mt5, lambda s: cfg.broker_symbol if s == cfg.symbol else s, tg.send_text
+        trade_cfg, mt5, lambda s: cfg.broker_symbol if s == cfg.symbol else s, tg.send_text,
+        on_closed=reporter.on_closed if reporter else None,
     )
     bot = VwmaDivBot(cfg, trader, mt5, tg.send_text)
 
@@ -486,23 +492,28 @@ def main() -> None:
     os_signal.signal(os_signal.SIGINT, lambda *_: stop.update(flag=True))
     with single_instance_lock(args.lock_file):
         LOG.warning(
-            "VWMA-DIV BOT started trading=%s symbol=%s risk=%s%% min_confirmations=%s",
+            "GOLDMINE BOT started trading=%s symbol=%s risk=%s%% min_confirmations=%s web_report=%s",
             trade_cfg.enabled,
             cfg.symbol,
             trade_cfg.risk_pct,
             cfg.min_additional_confirmations,
+            reporter is not None,
         )
         tg.send_text(
-            f"[VWMADIV] Gold VWMA200+RSI-Divergence bot started on {cfg.symbol} "
+            f"[GOLDMINE] Goldmine (VWMA200+RSI-Divergence Gold) bot started on {cfg.symbol} "
             f"(demo trading {'ON' if trade_cfg.enabled else 'OFF'}, risk {trade_cfg.risk_pct}% per trade). "
             "Forward-test: 1H bias -> 15M structure/FVG -> 5M VWMA+RSI-divergence setup -> 1M precision entry."
         )
         last_beat = 0.0
+        last_report = 0.0
         while not stop["flag"]:
             if mt5.terminal_info() is None:
                 LOG.error("MT5 connection lost; reconnecting")
                 connect()
             bot.step()
+            if reporter is not None and time.time() - last_report > 60:
+                reporter.report(trader, mt5)
+                last_report = time.time()
             if time.time() - last_beat > 3600:
                 LOG.info("heartbeat ok open_trades=%d", len(trader.open_trades()))
                 last_beat = time.time()
