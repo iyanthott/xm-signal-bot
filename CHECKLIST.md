@@ -1,6 +1,9 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-11-28 (Set 2 "Power of 2" research all-rejected but deployed live anyway for validation per
+Last updated: 2026-12-03 (Bot 9 - VWMA+RSI-Divergence Gold bot from Jay's spec, plan approved in-session;
+all 4 phases (P0-P3) shipped this session - see Development entry below. Code is ready; NOT yet
+running - Adrian still needs to do the manual launch steps P3 lists before it forward-tests live.)
+Previous: 2026-11-28 (Set 2 "Power of 2" research all-rejected but deployed live anyway for validation per
 Adrian's explicit request; Set 3 "3rd AI" thematic equity research + initial basket built; end-of-day shutdown -
 all processes (6 Long Waiting + P2 forward-test + ai3 retry supervisor) stopped, computer powering off - both
 P2 and Set 3's basket need manual relaunch before Monday's open to actually fire. See entries below.)
@@ -80,6 +83,59 @@ processes on Adrian's PC have been restarted twice this session, most recently o
       13 unit tests. **Dashboard:** GAP added to xm-web `create-strategy-bots.ts` (xm-web `8fa6389`), workflow
       run 45761832255 created Bot "GAP" + token (others untouched), token in `.env` as `XM_GAP_WEB_TOKEN`
       (never committed), Bot 8 running with `web_report=True`.
+- [ ] Bot 9 — VWMA+RSI-Divergence Gold bot (magic 570039, `data/vwma_div/`), `[VWMA]` (2026-12-03, from Jay's
+      spec: VWMA200 trend filter + RSI(14) divergence + dynamic channel S/R on XAUUSD, full
+      engulfing/MSS/FVG confirmation stack, full 1H/15M/5M/1M multi-timeframe pipeline, forward-test/demo
+      only - all approved in-session per direct-approval convention, same as other bots here). Dynamic
+      channel defaulted to a 20-bar Donchian channel on 15M (Jay's exact TradingView indicator/period was
+      not specified in the PDF spec - flag if wrong). Trade management (SL beyond swing, TP1/2/3 at
+      1R/2R/3R, 50% partial close at TP1, breakeven at TP1, trailing after TP2) is new `DemoTrader`
+      capability with no precedent in this repo - built isolated to this bot only (not a shared
+      `trader.py` change), zero regression risk to the other 8 bots. EMA100/300, GMMA3/60, SMIIO5/20/5
+      integration Jay asked about is OUT of scope - toggle architecture will exist, math will not, until
+      Jay gives the combination rules.
+  - [x] **P0 (2026-12-03):** indicator library, all pure functions, no MT5 dependency:
+        `indicators/vwma.py` (VWMA + 3-state slope), `indicators/rsi.py` (RSI(14), reuses the
+        `ewm(alpha=1/n)` formula already used in `dip_bot._rsi`/`fbd_bot._rsi` for consistency,
+        oversold-recovery/overbought-decline/level-cross helpers), `indicators/pivots.py` (shared
+        swing-high/low detector), `indicators/divergence.py` (regular bullish/bearish RSI divergence off
+        the last two confirmed pivots), `indicators/channels.py` (20-bar Donchian + channel-rejection
+        checks), `indicators/candle_patterns.py` (engulfing + close-through-prior-high/low),
+        `indicators/market_structure.py` (minor MSS off the same pivot detector), `indicators/fvg.py`
+        (3-candle ICT fair-value-gap, fill-aware). 57 new unit tests, all green; full suite green (two
+        pre-existing, unrelated collection errors in `test_fbd_bot.py`/`test_gap_bot.py` -
+        `ModuleNotFoundError: No module named 'tests'` - confirmed pre-existing via `git status`, not
+        touched, not caused by this work). `ruff check` + `mypy` clean on all 8 new modules.
+  - [x] **P1+P2 (2026-12-03, done together - trade management turned out tightly coupled to entry):**
+        `vwma_div_bot.py` (new file): `Scenario.VWMA_DIV_BUY`/`VWMA_DIV_SELL` added to `models.py`;
+        `VwmaDivConfig`/`load_vwma_div_config` (env-based, `XM_VWMADIV_*`, same pattern as
+        `trend_bot.py`); pure signal functions `core_5m_signal` (PDF's 6 core BUY/SELL conditions),
+        `h1_bias` (1H VWMA200 major-trend bias), `confirmations_15m` (counts how many of
+        {5M engulfing, 15M MSS, 15M FVG, 15M channel rejection} agree - `min_additional_confirmations`
+        default 1, i.e. a confluence menu, not a strict AND of all four - configurable if Adrian wants
+        stricter), `swing_stop`; `VwmaDivBot` state machine (1H bias cached -> 5M setup arms a
+        `pending` entry -> next closed 1M candle in the setup's direction triggers it, or it expires
+        after `pending_timeout_minutes`, default 15) wired to a real `DemoTrader.on_signal` entry
+        (rr=0.0, no broker take-profit - exits are bot-managed, same pattern as `trend_bot.py`).
+        **New additive `DemoTrader` capability** (`trader.py`): `partial_close()` and
+        `modify_stop_loss()` - both new public methods calling MT5 directly
+        (`TRADE_ACTION_DEAL`/`TRADE_ACTION_SLTP`), neither called by any other bot's trader instance,
+        so zero behavior change for the other 8 bots. `_manage_open_trades()` uses them for 50%
+        partial close + breakeven at TP1, then trailing-by-1R once price passes TP2. 19 new bot-level
+        tests (own lightweight state-machine/trade-management coverage) + 8 new `trader.py` tests for
+        the two new methods; full suite still green (same two pre-existing, unrelated collection
+        errors noted in P0, untouched). `ruff check` + `mypy` clean.
+  - [x] **P3 (2026-12-03):** `data/vwma_div/trades.json` added to `risk_guard.DEFAULT_STATE_FILES`;
+        `.env.example` XM_VWMADIV_* block added; `scripts/run_vwma_div_bot.ps1` added (same
+        crash-restart-loop pattern as `run_trend_bot.ps1`). **Still manual, for Adrian, before this
+        actually forward-tests:** (1) set `XM_VWMADIV_ENABLED=1` in `.env` and fill in a risk_pct if
+        0.75% default isn't wanted; (2) run `scripts\run_vwma_div_bot.ps1` on the machine with MT5
+        logged into the demo account (not auto-started - no Task Scheduler entry was created, same as
+        the other Set-1 bots which are started manually per session); (3) confirm the MT5 terminal
+        actually has enough 1H/15M/5M history bars for XAUUSD (VWMA200 needs 200+ bars per timeframe) -
+        this was never checked against the real terminal, only unit-tested with synthetic data; (4)
+        xm-web dashboard wiring (`create-strategy-bots.ts` + a Bot 9 token) was NOT done - that touches
+        a different repo/live GitHub Actions workflow and needs Adrian's go-ahead first.
 - [x] **Dashboard "Never connected" fix (2026-11-26):** the site's Online/last-seen badge is driven only by
       `POST /api/bot/status`, which only the retired settings bot ever sent - Bots 3-7 were reporting account +
       trades fine (all 5 tokens verified HTTP 200) but never checked in. `WebTradeReporter` now also posts a

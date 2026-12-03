@@ -39,6 +39,8 @@ class Scenario(str, Enum):
     P2_BB_BREAKOUT = "P2_BB_BREAKOUT"  # Power of 2 forward-test: Bollinger breakout (p2_forwardtest_bot.py)
     P2_SESSION_OVERLAP = "P2_SESSION_OVERLAP"  # Power of 2 forward-test: session-overlap momentum
     P2_DONCHIAN_SCALP = "P2_DONCHIAN_SCALP"  # Power of 2 forward-test: short Donchian scalp
+    VWMA_DIV_BUY = "VWMA_DIV_BUY"  # VWMA200+RSI-divergence gold bot, forward-test (vwma_div_bot.py)
+    VWMA_DIV_SELL = "VWMA_DIV_SELL"
 
 
 class TriggerMode(str, Enum):

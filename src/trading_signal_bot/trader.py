@@ -178,6 +178,25 @@ class DemoTrader:
             self._logger.exception("closing position %s failed", ticket)
             return False
 
+    def partial_close(self, ticket: int, volume: float, reason: str) -> bool:
+        """Close part of a tracked position at market (e.g. 50% at TP1). Rounds `volume` down to
+        the symbol's volume step and leaves the rest open. Returns True if the broker accepted
+        it. Never raises. Not used by any bot's DemoTrader unless that bot calls it itself."""
+        try:
+            return self._partial_close(ticket, volume, reason)
+        except Exception:
+            self._logger.exception("partial close of position %s failed", ticket)
+            return False
+
+    def modify_stop_loss(self, ticket: int, new_sl: float) -> bool:
+        """Move a tracked position's stop loss (breakeven / trailing). Returns True if the broker
+        accepted it. Never raises. Not used by any bot's DemoTrader unless that bot calls it itself."""
+        try:
+            return self._modify_stop_loss(ticket, new_sl)
+        except Exception:
+            self._logger.exception("stop-loss modify for position %s failed", ticket)
+            return False
+
     # ---------------------------------------------------------------- internals
 
     def _eligible(self, signal: Signal) -> str | None:
@@ -432,6 +451,102 @@ class DemoTrader:
             self.notify(f"CLOSE FAILED {t.symbol} ticket {ticket}: {code} {msg}. Will retry.")
             return False
         t.exit_reason = reason
+        self._save_state()
+        return True
+
+    def _partial_close(self, ticket: int, volume: float, reason: str) -> bool:
+        t = self._tracked.get(ticket)
+        if t is None:
+            self._logger.warning("partial close requested for untracked position %s", ticket)
+            return False
+        pos = [
+            p for p in (self.mt5.positions_get() or []) if int(getattr(p, "ticket", -1)) == ticket
+        ]
+        if not pos:
+            return False  # already closed (e.g. stop loss); poll_closed reports it
+        p = pos[0]
+        broker = str(p.symbol)
+        live_volume = float(p.volume)
+        tick = self.mt5.symbol_info_tick(broker)
+        info = self.mt5.symbol_info(broker)
+        if tick is None or info is None:
+            self._logger.error("cannot partial-close %s: no price data", ticket)
+            return False
+        step = float(info.volume_step)
+        vmin = float(info.volume_min)
+        close_volume = round(math.floor(min(volume, live_volume) / step + 1e-9) * step, 8)
+        if close_volume < vmin or close_volume >= live_volume:
+            return False  # nothing sensible left to partially close
+        is_buy = t.direction == Direction.BUY.value
+        request = {
+            "action": self.mt5.TRADE_ACTION_DEAL,
+            "symbol": broker,
+            "volume": close_volume,
+            "type": self.mt5.ORDER_TYPE_SELL if is_buy else self.mt5.ORDER_TYPE_BUY,
+            "position": ticket,
+            "price": float(tick.bid if is_buy else tick.ask),
+            "deviation": 30,
+            "magic": self.config.magic,
+            "comment": COMMENT + "partial",
+            "type_time": self.mt5.ORDER_TIME_GTC,
+            "type_filling": self._filling(info),
+        }
+        result = self.mt5.order_send(request)
+        if result is None or getattr(result, "retcode", None) != getattr(
+            self.mt5, "TRADE_RETCODE_DONE", 10009
+        ):
+            code = getattr(result, "retcode", None)
+            msg = (
+                getattr(result, "comment", "") if result is not None else str(self.mt5.last_error())
+            )
+            self._logger.error("partial close rejected %s: %s %s", ticket, code, msg)
+            self.notify(f"PARTIAL CLOSE FAILED {t.symbol} ticket {ticket}: {code} {msg}")
+            return False
+        remaining = round(t.volume - close_volume, 8)
+        t.risk_money = t.risk_money * remaining / t.volume if t.volume else 0.0
+        t.volume = remaining
+        self._save_state()
+        self.notify(
+            f"PARTIAL CLOSE {t.symbol} ticket {ticket}: closed {close_volume} lots ({reason}); "
+            f"{remaining} lots remain"
+        )
+        return True
+
+    def _modify_stop_loss(self, ticket: int, new_sl: float) -> bool:
+        t = self._tracked.get(ticket)
+        if t is None:
+            self._logger.warning("stop-loss modify requested for untracked position %s", ticket)
+            return False
+        pos = [
+            p for p in (self.mt5.positions_get() or []) if int(getattr(p, "ticket", -1)) == ticket
+        ]
+        if not pos:
+            return False  # already closed (e.g. stop loss); poll_closed reports it
+        broker = str(pos[0].symbol)
+        info = self.mt5.symbol_info(broker)
+        if info is None:
+            self._logger.error("cannot modify stop loss for %s: no symbol data", ticket)
+            return False
+        new_sl = round(new_sl, int(info.digits))
+        request = {
+            "action": self.mt5.TRADE_ACTION_SLTP,
+            "symbol": broker,
+            "position": ticket,
+            "sl": new_sl,
+            "tp": t.tp,
+            "magic": self.config.magic,
+        }
+        result = self.mt5.order_send(request)
+        if result is None or getattr(result, "retcode", None) != getattr(
+            self.mt5, "TRADE_RETCODE_DONE", 10009
+        ):
+            code = getattr(result, "retcode", None)
+            msg = (
+                getattr(result, "comment", "") if result is not None else str(self.mt5.last_error())
+            )
+            self._logger.error("stop-loss modify rejected %s: %s %s", ticket, code, msg)
+            return False
+        t.sl = new_sl
         self._save_state()
         return True
 

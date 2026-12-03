@@ -18,6 +18,7 @@ class FakeMT5:
     ACCOUNT_TRADE_MODE_REAL = 2
     SYMBOL_TRADE_MODE_FULL = 4
     TRADE_ACTION_DEAL = 1
+    TRADE_ACTION_SLTP = 6
     ORDER_TYPE_BUY = 0
     ORDER_TYPE_SELL = 1
     ORDER_TIME_GTC = 0
@@ -62,8 +63,21 @@ class FakeMT5:
     def order_send(self, req):
         self.sent.append(req)
         if self.retcode == self.TRADE_RETCODE_DONE:
-            self.positions.append(NS(ticket=555, identifier=555, symbol=req["symbol"], magic=MAGIC, profit=0.0))
-        return NS(retcode=self.retcode, comment="x", order=555, deal=777, price=req["price"])
+            if "position" not in req:  # a genuine new order, not a close/partial-close/SL-TP modify
+                self.positions.append(
+                    NS(
+                        ticket=555, identifier=555, symbol=req["symbol"], magic=MAGIC, profit=0.0,
+                        volume=req["volume"],
+                    )
+                )
+            elif req["action"] == self.TRADE_ACTION_DEAL:  # partial close: shrink the tracked volume
+                for p in self.positions:
+                    if int(getattr(p, "ticket", -1)) == req["position"]:
+                        p.volume = round(p.volume - req["volume"], 8)
+        return NS(
+            retcode=self.retcode, comment="x", order=555, deal=777,
+            price=req.get("price", 0.0),
+        )
 
     def last_error(self):
         return (1, "err")
@@ -252,6 +266,76 @@ def test_m1_bot_scenarios_magic_and_label(tmp_path):
     t.on_signal(make_signal(scenario=Scenario.BUY_M1, dist=1.7))
     assert mt5.sent[0]["magic"] == 570032
     assert msgs[0].startswith("[M1] TRADE OPENED")
+
+
+def test_partial_close_reduces_tracked_volume_and_risk(tmp_path):
+    mt5 = FakeMT5()
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())  # 0.2 lots, risk ~100
+    assert t.partial_close(555, 0.1, "TP1") is True
+    assert t.open_trades()[0].volume == pytest.approx(0.1)
+    assert t.open_trades()[0].risk_money == pytest.approx(50.0)
+    assert any("PARTIAL CLOSE" in m for m in msgs)
+    req = mt5.sent[-1]
+    assert req["position"] == 555 and req["volume"] == pytest.approx(0.1)
+    assert req["type"] == mt5.ORDER_TYPE_SELL  # closing part of a BUY
+
+
+def test_partial_close_rounds_down_to_volume_step(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())  # 0.2 lots
+    t.partial_close(555, 0.105, "TP1")  # step 0.01 -> rounds down to 0.10
+    assert mt5.sent[-1]["volume"] == pytest.approx(0.10)
+
+
+def test_partial_close_untracked_position_returns_false(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    assert t.partial_close(999, 0.1, "TP1") is False
+    assert mt5.sent == []
+
+
+def test_partial_close_returns_false_when_already_closed(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    mt5.positions.clear()  # broker already closed it (e.g. stop loss hit)
+    assert t.partial_close(555, 0.1, "TP1") is False
+
+
+def test_partial_close_rejected_order_reported(tmp_path):
+    mt5 = FakeMT5()
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    mt5.retcode = 10019
+    assert t.partial_close(555, 0.1, "TP1") is False
+    assert "PARTIAL CLOSE FAILED" in msgs[-1]
+
+
+def test_modify_stop_loss_moves_tracked_sl(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    assert t.modify_stop_loss(555, 2000.10) is True
+    assert t.open_trades()[0].sl == pytest.approx(2000.10)
+    req = mt5.sent[-1]
+    assert req["action"] == mt5.TRADE_ACTION_SLTP and req["position"] == 555
+
+
+def test_modify_stop_loss_untracked_position_returns_false(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    assert t.modify_stop_loss(999, 2000.0) is False
+    assert mt5.sent == []
+
+
+def test_modify_stop_loss_returns_false_when_already_closed(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    mt5.positions.clear()
+    assert t.modify_stop_loss(555, 2000.0) is False
 
 
 def test_other_bots_positions_are_ignored(tmp_path):
