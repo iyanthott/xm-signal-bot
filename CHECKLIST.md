@@ -1,6 +1,20 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-03 (Bot 9 "Goldmine" - VWMA+RSI-Divergence Gold bot from Jay's spec; all 4 phases
+Last updated: 2026-12-04 (all 9 bots relaunched from a full PC/MT5 restart; Goldmine gets two new opt-in
+15M confirmations from Jay's CRT/support-resistance follow-up PDF - S/R rejection + CRT liquidity sweep,
+both default OFF, `min_additional_confirmations` bound widened 0-4 -> 0-6; bot repo commit `ba559d8`
+pushed, xm-web commit `cb56313` pushed and deployed to prod (run `47266099444`, verified live via
+`/api/bot/goldmine-settings`); `XM_P2_CHAT_ID` repointed from Adrian's personal chat to the shared group
+chat so Power of 2 + 3rd AI notifications now reach Jay too (reverses the 2026-11-28 "without Jay"
+decision); Jay given viewer access (visibility=named + share + follow) to 8 of Adrian's bots - Dip,
+Trend, VBO, CBO, FBD, GAP, and the two retired M1/"Adrian's bot" rows that still exist on the site - via
+new idempotent `scripts/share-bots-with-jay.ts` + workflow, run `47266462764` on prod, all 8 confirmed in
+its log. Power of 2 and 3rd AI have no Bot row on the website at all (never wired to web_report), so
+nothing to share for those. Known pre-existing gap found, not fixed (out of scope): 3
+`test_vwma_div_bot.py` config tests read the real `data/vwma_div/remote_settings_state.json` instead of
+an isolated path, so they spuriously fail while the live Goldmine bot is running with real settings
+applied - confirmed via git stash that this predates today's changes.)
+Previous: 2026-12-03 (Bot 9 "Goldmine" - VWMA+RSI-Divergence Gold bot from Jay's spec; all 4 phases
 (P0-P3) shipped, then renamed to Goldmine, relaunched live on demo with all 8 other bots, added to the
 XM Signals website owned by Jay, and given its own real website settings (schema, UI, polling) - plus
 a "golden rule" fix (in two parts, see P5/P6 below) so Adrian's admin account sees every bot everywhere
@@ -211,6 +225,41 @@ processes on Adrian's PC have been restarted twice this session, most recently o
         (`Cache-Control: no-store`, no CF-Cache-Status on response headers) - a report of "still not
         seeing X" right after a deploy is almost always the browser's client-side router cache, not a
         server issue; hard refresh or re-login fixes it.
+  - [x] **P7 (2026-12-04, Jay's CRT/support-resistance follow-up PDF): two new opt-in 15M
+        confirmations + Jay bot-sharing + Telegram routing fix.** New
+        `indicators/crt_signals.py`: `bullish/bearish_sr_rejection` (price wicks into the most recent
+        confirmed swing high/low and closes back out) and `bullish/bearish_crt_sweep_reclaim` (price
+        sweeps past a swing level within the last `sweep_bars` closed bars, then the latest bar
+        reclaims back inside it) - both reuse `pivots.pivot_lows/highs`, same pattern as the existing
+        MSS/channel checks. Wired into `confirmations_15m` behind two new config flags
+        (`enable_sr_rejection`, `enable_crt_sweep`), gated by `cfg.X and fn(...)` so the new functions
+        are never even called while disabled - confirmed by a monkeypatch-raises test. Confirmation
+        pool grows 4 -> 6, so `min_additional_confirmations` bound widens 0-4 -> 0-6 everywhere it's
+        checked (bot config loader, `validate_goldmine_remote_settings`, website
+        `goldmine-validate.ts`, editor UI, both test suites' boundary tests). Both new flags **default
+        OFF** (Adrian's explicit call) so this deploy is a behavioral no-op until Jay opts in from the
+        website. The two new website fields are parsed as optional-with-default-false on both the bot
+        side (`_bool_optional`) and the website side (`boolOptional`) specifically so a bot deploy and
+        a website deploy landing in either order, or an old stored settings row, never gets rejected -
+        confirmed live: the pre-existing v4 settings row now round-trips through
+        `/api/bot/goldmine-settings` with both new fields backfilled `false`. 9 new indicator unit
+        tests + 6 new/updated bot-side tests + 3 new/updated website tests, full suites green (bot repo:
+        only the 3 pre-existing `remote_settings_state.json`-isolation failures noted above, confirmed
+        via `git stash` to predate this work; website: `tsc --noEmit` clean, `eslint` clean, 54/54 tests,
+        CI green). Bot repo commit `ba559d8`, xm-web commit `cb56313`, both pushed; xm-web deployed to
+        prod (`deploy.yml` run `47266099444`, all steps green incl. "Verify deploy").
+        **Also this session (Adrian's go-ahead):** new idempotent `scripts/share-bots-with-jay.ts` +
+        `share-bots-with-jay.yml` gives Jay viewer access (`visibility: "named"` + `BotShare` +
+        `BotFollow`, never settings-write) to every bot Adrian owns other than Goldmine - run
+        `47266462764` on prod shared 8 bots (Dip, Trend, VBO, CBO, FBD, GAP, plus the retired
+        M1/"Adrian's bot" rows, which the script didn't filter out since it only excludes "Goldmine" by
+        name - harmless, just wider than originally scoped). Power of 2 and 3rd AI have no Bot row on
+        the website at all (never wired to `web_report`), so there was nothing there to share. Separately,
+        `XM_P2_CHAT_ID` (bot repo `.env`, not committed) now points at the same shared group chat as
+        every other bot instead of Adrian's personal chat, reversing the 2026-11-28 "without Jay"
+        decision for Power of 2 and 3rd AI notifications - `p2_forwardtest` and `ai3_initial_buy`
+        restarted clean on the new value, `p2_forwardtest` reconnected to its open `donchian_scalp`
+        position.
 - [x] **Dashboard "Never connected" fix (2026-11-26):** the site's Online/last-seen badge is driven only by
       `POST /api/bot/status`, which only the retired settings bot ever sent - Bots 3-7 were reporting account +
       trades fine (all 5 tokens verified HTTP 200) but never checked in. `WebTradeReporter` now also posts a
@@ -536,7 +585,9 @@ processes on Adrian's PC have been restarted twice this session, most recently o
       per-trade cut)
 - [ ] Tenant isolation — N/A, single account, no multi-tenant concept here
 - [x] No secrets in repo; `.env` / `.env.m1` gitignored, `.env.example` documents every XM_* var
-- [x] `TELEGRAM_CHAT_ID` is the shared group with Jay (restored 2026-11-19); no bot token printed in logs
+- [x] `TELEGRAM_CHAT_ID` is the shared group with Jay (restored 2026-11-19); no bot token printed in logs.
+      `XM_P2_CHAT_ID` (Power of 2 + 3rd AI) also repointed to this same group chat 2026-12-04 - no longer
+      routed to Adrian's personal chat
 
 ### Documentation
 - [ ] User Guide — N/A, operator (Adrian) only; runbook knowledge lives in session memory (`xm_status.md`)
