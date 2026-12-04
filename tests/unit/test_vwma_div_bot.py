@@ -152,6 +152,42 @@ def test_confirmations_15m_zero_when_nothing_confirms(monkeypatch: pytest.Monkey
     assert confirmations_15m(df, "BUY", _DEFAULT_CFG) == 0
 
 
+def test_confirmations_15m_ignores_sr_rejection_and_crt_sweep_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both new confirmation types default OFF - they must not even be called, let alone counted."""
+    import trading_signal_bot.vwma_div_bot as mod
+
+    monkeypatch.setattr(mod, "bullish_mss", lambda *a, **k: False)
+    monkeypatch.setattr(mod, "bullish_fvg_present", lambda *a, **k: False)
+    monkeypatch.setattr(mod, "rejected_from_lower_channel", lambda *a, **k: False)
+
+    def _boom(*a, **k):
+        raise AssertionError("should not be called while disabled")
+
+    monkeypatch.setattr(mod, "bullish_sr_rejection", _boom)
+    monkeypatch.setattr(mod, "bullish_crt_sweep_reclaim", _boom)
+    assert _DEFAULT_CFG.enable_sr_rejection is False
+    assert _DEFAULT_CFG.enable_crt_sweep is False
+    df = _ohlc_frame([2000.0 + 0.3 * math.sin(i * 0.7) for i in range(30)])
+    assert confirmations_15m(df, "BUY", _DEFAULT_CFG) == 0
+
+
+def test_confirmations_15m_counts_sr_rejection_and_crt_sweep_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import trading_signal_bot.vwma_div_bot as mod
+
+    cfg = VwmaDivConfig(enable_sr_rejection=True, enable_crt_sweep=True)
+    monkeypatch.setattr(mod, "bearish_mss", lambda *a, **k: False)
+    monkeypatch.setattr(mod, "bearish_fvg_present", lambda *a, **k: False)
+    monkeypatch.setattr(mod, "rejected_from_upper_channel", lambda *a, **k: False)
+    monkeypatch.setattr(mod, "bearish_sr_rejection", lambda *a, **k: True)
+    monkeypatch.setattr(mod, "bearish_crt_sweep_reclaim", lambda *a, **k: True)
+    df = _ohlc_frame([2000.0 + 0.3 * math.sin(i * 0.7) for i in range(30)])
+    assert confirmations_15m(df, "SELL", cfg) == 2
+
+
 # ---------------------------------------------------------------- config loading
 
 
@@ -371,7 +407,30 @@ def test_validate_goldmine_remote_settings_accepts_a_valid_payload() -> None:
     assert validated == {
         "enabled": True, "riskPct": 1.0, "minAdditionalConfirmations": 2.0,
         "pendingTimeoutMinutes": 20.0, "dailyLossPct": 3.0,
+        "enableSrRejectionConfirmation": False, "enableCrtSweepConfirmation": False,
     }
+
+
+def test_validate_goldmine_remote_settings_accepts_a_payload_with_the_new_crt_flags() -> None:
+    raw = {
+        "schemaVersion": 1, "enabled": True, "riskPct": 1.0,
+        "minAdditionalConfirmations": 6, "pendingTimeoutMinutes": 20, "dailyLossPct": 3.0,
+        "enableSrRejectionConfirmation": True, "enableCrtSweepConfirmation": True,
+    }
+    validated = validate_goldmine_remote_settings(raw)
+    assert validated["minAdditionalConfirmations"] == 6.0
+    assert validated["enableSrRejectionConfirmation"] is True
+    assert validated["enableCrtSweepConfirmation"] is True
+
+
+def test_validate_goldmine_remote_settings_rejects_non_bool_crt_flag() -> None:
+    raw = {
+        "schemaVersion": 1, "enabled": True, "riskPct": 1.0,
+        "minAdditionalConfirmations": 1, "pendingTimeoutMinutes": 15, "dailyLossPct": 2.0,
+        "enableCrtSweepConfirmation": "yes",
+    }
+    with pytest.raises(ValueError, match="enableCrtSweepConfirmation"):
+        validate_goldmine_remote_settings(raw)
 
 
 def test_validate_goldmine_remote_settings_rejects_not_a_dict() -> None:
@@ -389,7 +448,7 @@ def test_validate_goldmine_remote_settings_rejects_wrong_schema_version() -> Non
     [
         ("riskPct", 5.0),
         ("riskPct", 0.0),
-        ("minAdditionalConfirmations", 5),
+        ("minAdditionalConfirmations", 7),
         ("minAdditionalConfirmations", -1),
         ("pendingTimeoutMinutes", 0),
         ("pendingTimeoutMinutes", 200),

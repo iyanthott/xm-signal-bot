@@ -7,7 +7,11 @@ Rules (from Jay's PDF spec, plan approved 2026-12-03):
            agrees, RSI(14) regular divergence confirmed, RSI recovering from oversold/overbought, and
            the candle closes through the prior bar's high/low
   confirm: at least `min_additional_confirmations` of {5M engulfing, 15M MSS, 15M FVG, 15M channel
-           rejection} - the PDF lists these as a confluence menu, not a strict AND of all four
+           rejection, 15M support/resistance rejection, 15M CRT liquidity sweep} - the PDF lists
+           these as a confluence menu, not a strict AND of all six. The last two (from Jay's
+           2026-12-04 CRT/support-resistance follow-up) default OFF (`enable_sr_rejection` /
+           `enable_crt_sweep`) so shipping them doesn't change live behavior until Jay turns them on
+           from the website.
   entry  : the next closed 1M candle in the setup's direction (the "precision entry/execution"
            timeframe); the setup expires if none arrives within `pending_timeout_minutes`
   stop   : beyond the most recent `sl_lookback`-bar swing low/high on 5M, plus a small buffer
@@ -47,6 +51,12 @@ from trading_signal_bot.indicators.channels import (
     donchian_channel,
     rejected_from_lower_channel,
     rejected_from_upper_channel,
+)
+from trading_signal_bot.indicators.crt_signals import (
+    bearish_crt_sweep_reclaim,
+    bearish_sr_rejection,
+    bullish_crt_sweep_reclaim,
+    bullish_sr_rejection,
 )
 from trading_signal_bot.indicators.divergence import bearish_divergence, bullish_divergence
 from trading_signal_bot.indicators.fvg import bearish_fvg_present, bullish_fvg_present
@@ -93,6 +103,9 @@ class VwmaDivConfig:
     mss_right: int = 3
     mss_max_lookback: int = 60
     fvg_lookback: int = 20
+    enable_sr_rejection: bool = False
+    enable_crt_sweep: bool = False
+    crt_sweep_bars: int = 3
     min_additional_confirmations: int = 1
     sl_lookback: int = 20
     sl_buffer_pct: float = 0.0005
@@ -113,6 +126,8 @@ _REMOTE_SETTINGS_ENV_MAP: dict[str, str] = {
     "minAdditionalConfirmations": "XM_VWMADIV_MIN_CONFIRMATIONS",
     "pendingTimeoutMinutes": "XM_VWMADIV_PENDING_TIMEOUT_MIN",
     "dailyLossPct": "XM_VWMADIV_DAILY_LOSS_PCT",
+    "enableSrRejectionConfirmation": "XM_VWMADIV_ENABLE_SR_REJECTION",
+    "enableCrtSweepConfirmation": "XM_VWMADIV_ENABLE_CRT_SWEEP",
 }
 
 
@@ -155,6 +170,15 @@ def validate_goldmine_remote_settings(raw: Any) -> dict[str, Any]:
             raise ValueError(f"{key} must be a boolean")
         return value
 
+    def _bool_optional(key: str, default: bool) -> bool:
+        # Additive v1 fields (2026-12-04 CRT/support-resistance follow-up): treated as optional so a
+        # bot deploy and a website deploy can land in either order without rejecting every settings
+        # poll in between.
+        value = raw.get(key, default)
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be a boolean")
+        return value
+
     def _num(key: str, lo: float, hi: float) -> float:
         value = raw.get(key)
         if isinstance(value, bool) or not isinstance(value, int | float):
@@ -166,9 +190,11 @@ def validate_goldmine_remote_settings(raw: Any) -> dict[str, Any]:
     return {
         "enabled": _bool("enabled"),
         "riskPct": _num("riskPct", 0.05, 2.0),
-        "minAdditionalConfirmations": _num("minAdditionalConfirmations", 0, 4),
+        "minAdditionalConfirmations": _num("minAdditionalConfirmations", 0, 6),
         "pendingTimeoutMinutes": _num("pendingTimeoutMinutes", 1.0, 120.0),
         "dailyLossPct": _num("dailyLossPct", 0.5, 10.0),
+        "enableSrRejectionConfirmation": _bool_optional("enableSrRejectionConfirmation", False),
+        "enableCrtSweepConfirmation": _bool_optional("enableCrtSweepConfirmation", False),
     }
 
 
@@ -189,7 +215,9 @@ def load_vwma_div_config(env: Mapping[str, str | None]) -> tuple[VwmaDivConfig, 
     cfg = VwmaDivConfig(
         symbol=(env.get("XM_VWMADIV_SYMBOL") or "XAUUSD").strip(),
         broker_symbol=(env.get("XM_VWMADIV_BROKER_SYMBOL") or "GOLD").strip(),
-        min_additional_confirmations=int(num("XM_VWMADIV_MIN_CONFIRMATIONS", 1, 0, 4)),
+        enable_sr_rejection=_flag(env.get("XM_VWMADIV_ENABLE_SR_REJECTION")),
+        enable_crt_sweep=_flag(env.get("XM_VWMADIV_ENABLE_CRT_SWEEP")),
+        min_additional_confirmations=int(num("XM_VWMADIV_MIN_CONFIRMATIONS", 1, 0, 6)),
         pending_timeout_minutes=num("XM_VWMADIV_PENDING_TIMEOUT_MIN", 15.0, 1.0, 120.0),
         state_file=Path(env.get("XM_VWMADIV_STATE_FILE") or "data/vwma_div/state.json"),
     )
@@ -272,7 +300,8 @@ def h1_bias(closed_1h: pd.DataFrame, cfg: VwmaDivConfig) -> str:
 
 
 def confirmations_15m(closed_15m: pd.DataFrame, direction: str, cfg: VwmaDivConfig) -> int:
-    """Count of {MSS, FVG, channel rejection} agreeing with `direction` on 15M."""
+    """Count of {MSS, FVG, channel rejection, S/R rejection, CRT liquidity sweep} agreeing with
+    `direction` on 15M. The last two are opt-in (Jay's 2026-12-04 CRT/support-resistance follow-up)."""
     upper, lower = donchian_channel(closed_15m.high, closed_15m.low, cfg.channel_period)
     if direction == "BUY":
         mss = bullish_mss(closed_15m.high, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback)
@@ -280,13 +309,29 @@ def confirmations_15m(closed_15m: pd.DataFrame, direction: str, cfg: VwmaDivConf
         channel = rejected_from_lower_channel(
             closed_15m.low, closed_15m.close, lower, cfg.channel_tolerance_pct
         )
+        sr_rejection = cfg.enable_sr_rejection and bullish_sr_rejection(
+            closed_15m.low, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback,
+            cfg.channel_tolerance_pct,
+        )
+        crt_sweep = cfg.enable_crt_sweep and bullish_crt_sweep_reclaim(
+            closed_15m.low, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback,
+            cfg.crt_sweep_bars,
+        )
     else:
         mss = bearish_mss(closed_15m.low, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback)
         fvg = bearish_fvg_present(closed_15m.high, closed_15m.low, cfg.fvg_lookback)
         channel = rejected_from_upper_channel(
             closed_15m.high, closed_15m.close, upper, cfg.channel_tolerance_pct
         )
-    return int(mss) + int(fvg) + int(channel)
+        sr_rejection = cfg.enable_sr_rejection and bearish_sr_rejection(
+            closed_15m.high, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback,
+            cfg.channel_tolerance_pct,
+        )
+        crt_sweep = cfg.enable_crt_sweep and bearish_crt_sweep_reclaim(
+            closed_15m.high, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback,
+            cfg.crt_sweep_bars,
+        )
+    return int(mss) + int(fvg) + int(channel) + int(sr_rejection) + int(crt_sweep)
 
 
 def swing_stop(closed_5m: pd.DataFrame, direction: str, cfg: VwmaDivConfig) -> float:
@@ -601,11 +646,14 @@ def main() -> None:
     os_signal.signal(os_signal.SIGINT, lambda *_: stop.update(flag=True))
     with single_instance_lock(args.lock_file):
         LOG.warning(
-            "GOLDMINE BOT started trading=%s symbol=%s risk=%s%% min_confirmations=%s web_report=%s",
+            "GOLDMINE BOT started trading=%s symbol=%s risk=%s%% min_confirmations=%s "
+            "sr_rejection=%s crt_sweep=%s web_report=%s",
             trade_cfg.enabled,
             cfg.symbol,
             trade_cfg.risk_pct,
             cfg.min_additional_confirmations,
+            cfg.enable_sr_rejection,
+            cfg.enable_crt_sweep,
             reporter is not None,
         )
         tg.send_text(
