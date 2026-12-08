@@ -381,6 +381,20 @@ processes on Adrian's PC have been restarted twice this session, most recently o
       clock is already Singapore Standard Time = UTC+8 = Manila, no DST either side, so this needs no extra
       conversion). Runs `Interactive` logon as Adrian's own user - same requirement as the bots themselves
       (PC on, logged in, MT5 open). Next run: 2026-11-30 08:00.
+- [x] P&L report unified across 4 cadences (2026-12-08, Adrian asked for a table-format report sent daily,
+      weekly, monthly, yearly): replaced single-cadence `scripts/weekly_report.py` with
+      `scripts/pnl_report.py --period {daily,weekly,monthly,yearly}` - one script, closed P&L (real MT5
+      `history_deals_get` for the requested period, previous full day/Mon-Sun week/calendar month/calendar
+      year in Manila time) and open/unrealized P&L (live positions right now) side by side per bot in a
+      monospace table, sent as a Telegram HTML `<pre>` message so it renders aligned on mobile. Covers all
+      10 live bots incl. Goldmine and the 3 P2 forward-test strategies (the old script only knew bots 3-8);
+      retired bots (570031/570032) and unrecognized magics still deliberately excluded, same call as before.
+      Verified with `--dry-run` for all 4 periods, then a real send. 4 Windows Scheduled Tasks, all 08:00
+      Manila: `XM-DailyReport` (daily), `XM-WeeklyReport` (Monday, replaces the old task), `XM-MonthlyReport`
+      (1st of every month), `XM-YearlyReport` (Jan 1 only, via a `ScheduleByMonth` trigger restricted to
+      January). Manually fired `XM-DailyReport` once to confirm end-to-end (LastTaskResult 0); the other 3
+      share the same code path. 358 tests, 355 pass (3 pre-existing `test_vwma_div_bot.py` config-loading
+      failures when Goldmine is live, unrelated, already flagged previously - not a regression here).
 - [x] **`cpds` 2026-11-24 (end of session):** 212 tests pass (unchanged - momentum_burst_lab.py is research
       tooling, no dedicated tests, same as daily_lab.py/strategy_lab.py). Fleet is now **4 live bots, not 6**
       (Dip/Trend/VBO/CBO; Bots 1+2 retired above) - all 4 confirmed healthy, recent heartbeats, zero errors.
