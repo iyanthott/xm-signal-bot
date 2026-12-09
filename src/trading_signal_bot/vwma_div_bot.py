@@ -15,8 +15,22 @@ Rules (from Jay's PDF spec, plan approved 2026-12-03):
   entry  : the next closed 1M candle in the setup's direction (the "precision entry/execution"
            timeframe); the setup expires if none arrives within `pending_timeout_minutes`
   stop   : beyond the most recent `sl_lookback`-bar swing low/high on 5M, plus a small buffer
-  exits  : TP1/TP2/TP3 at 1R/2R/3R - 50% partial close at TP1, SL to breakeven at TP1, trail by 1R
-           once price passes TP2 (all bot-managed; no broker-side take-profit)
+  exits  : Adrian's fleet-wide TP/SL ratchet (trading_signal_bot.ratchet, updated 2026-12-09, also
+           flagged to Jay - applies to every live bot, not just this one): checkpoints at 1.5R,
+           2.25R, 3.375R, 5.0625R, ... (each x1.5 of the last, unbounded). The first 3 checkpoints
+           each take a 25% partial close of the ORIGINAL position size (75% total); the stop
+           ratchets up to 80% of whichever checkpoint was just reached (1.2R, 1.8R, 2.7R, 4.05R,
+           ...). There is no final take-profit - the remaining 25% runner just keeps trailing,
+           checkpoint after checkpoint, until price reverses enough to hit the current stop.
+           Replaces this bot's previous bot-managed 1R/2R/3R 50%-partial ladder.
+  reversal protection (added 2026-12-09, not in Jay's original PDF - flagged to him): while the
+           ratchet is still at tier 0 (no profit locked in yet), close the whole position
+           immediately if the 1H bias flips against the trade or 15M market structure (MSS) breaks
+           against it, instead of riding to the original swing stop. Backtested against Goldmine's
+           real signal history (78 setups, Aug-Nov 2026): baseline PF 0.81 (net -$43.50, worst
+           trade -$101) vs with this check PF 2.17 (net +$104.09, worst trade -$17.96). Once the
+           ratchet reaches tier 1 the stop is already in profit, so this check no longer applies -
+           see VwmaDivBot._manage_open_trades.
   one position at a time; forward-test/demo only (DemoTrader enforces it)
 
 Dynamic channel defaults to a 20-bar Donchian channel on 15M - Jay's exact TradingView indicator/
@@ -41,6 +55,7 @@ from typing import Any
 
 import pandas as pd
 
+from trading_signal_bot import ratchet
 from trading_signal_bot.indicators.candle_patterns import (
     bearish_engulfing,
     bullish_engulfing,
@@ -457,7 +472,8 @@ class VwmaDivBot:
         self.notify(
             f"[GOLDMINE] SIGNAL {self.config.symbol} {direction} (VWMA200+RSI-divergence, 1M precision entry)\n"
             f"Entry ~{entry_price:.2f} | SL {sl:.2f} ({dist:.2f} pts)\n"
-            "Plan: TP1 1R / TP2 2R / TP3 3R - 50% off + breakeven at TP1, trail after TP2."
+            "Plan: TP/SL ratchet - 25% off at 1.5R/2.25R/3.375R, stop trails to 1.2R/1.8R/2.7R; "
+            "remaining 25% rides with no cap, stop trailing to 80% of each new checkpoint."
         )
         before = {t.ticket for t in self.trader.open_trades()}
         self.trader.on_signal(
@@ -474,18 +490,9 @@ class VwmaDivBot:
         )
         for t in self.trader.open_trades():
             if t.ticket not in before:
-                r = dist
-                self._state["trade_mgmt"][str(t.ticket)] = {
-                    "direction": direction,
-                    "entry": entry_price,
-                    "r": r,
-                    "tp1": entry_price + r if is_buy else entry_price - r,
-                    "tp2": entry_price + 2 * r if is_buy else entry_price - 2 * r,
-                    "tp3": entry_price + 3 * r if is_buy else entry_price - 3 * r,
-                    "partial_done": False,
-                    "breakeven_done": False,
-                    "trailing_active": False,
-                }
+                # "direction" is seeded here for the reversal-exit check below; ratchet.manage_open_trades
+                # fills in "tier"/"risk"/"is_buy"/"entry_price" itself the first time it sees this ticket.
+                self._state["trade_mgmt"][str(t.ticket)] = {"direction": direction}
 
     def _manage_open_trades(self) -> None:
         live_tickets = {t.ticket for t in self.trader.open_trades()}
@@ -499,37 +506,44 @@ class VwmaDivBot:
         tick = self.mt5.symbol_info_tick(broker)
         if tick is None:
             return
+        cfg = self.config
+        bias = self._state.get("bias", "NEUTRAL")
+        rates_15m = self._rates(
+            broker,
+            self.mt5.TIMEFRAME_M15,
+            max(cfg.channel_period, cfg.mss_max_lookback, cfg.fvg_lookback) + 10,
+            volume=False,
+        )
+        closed_15m = rates_15m.iloc[:-1] if rates_15m is not None else None
+
+        # TP/SL ratchet first (fleet-wide rule) so the reversal check below sees this poll's tier.
+        ratchet.manage_open_trades(self.trader, self.trader.open_trades(), tick, mgmt, self.notify, tag="[GOLDMINE]")
+
         for t in self.trader.open_trades():
             m = mgmt.get(str(t.ticket))
-            if m is None:
-                continue
+            if m is None or m.get("tier", 0) > 0:
+                continue  # the ratchet has already locked in profit on this trade
+            # reversal protection (backtested 2026-12-09): while still at tier 0, the position has
+            # no profit locked in yet, so a 1H bias flip or an opposing 15M structure break is
+            # treated as an early warning and the WHOLE position is closed now rather than riding
+            # it to the original swing stop. Backtest on Goldmine's real signal history (78 setups,
+            # Aug-Nov 2026): baseline PF 0.81 (net -$43.50, worst trade -$101) vs with this check
+            # PF 2.17 (net +$104.09, worst trade -$17.96).
             is_buy = m["direction"] == "BUY"
-            price = float(tick.bid if is_buy else tick.ask)  # the price a close would fill at
-            r = float(m["r"])
-
-            if not m["partial_done"]:
-                hit_tp1 = price >= m["tp1"] if is_buy else price <= m["tp1"]
-                if hit_tp1:
-                    half = round(t.volume / 2, 8)
-                    if self.trader.partial_close(t.ticket, half, "TP1"):
-                        m["partial_done"] = True
-
-            if m["partial_done"] and not m["breakeven_done"] and self.trader.modify_stop_loss(
-                t.ticket, m["entry"]
-            ):
-                m["breakeven_done"] = True
-                self.notify(f"[GOLDMINE] BREAKEVEN {self.config.symbol} ticket {t.ticket}: SL moved to entry.")
-
-            hit_tp2 = price >= m["tp2"] if is_buy else price <= m["tp2"]
-            if hit_tp2 and not m["trailing_active"]:
-                m["trailing_active"] = True
-                self.notify(f"[GOLDMINE] TRAILING ACTIVE {self.config.symbol} ticket {t.ticket} (past TP2).")
-
-            if m["trailing_active"]:
-                candidate = price - r if is_buy else price + r
-                better = candidate > t.sl if is_buy else candidate < t.sl
-                if better:
-                    self.trader.modify_stop_loss(t.ticket, candidate)
+            bias_flipped = bias not in (m["direction"], "NEUTRAL")
+            structure_against = False
+            if not bias_flipped and closed_15m is not None and len(closed_15m) >= cfg.mss_max_lookback:
+                structure_against = (
+                    bearish_mss(closed_15m.low, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback)
+                    if is_buy
+                    else bullish_mss(closed_15m.high, closed_15m.close, cfg.mss_left, cfg.mss_right, cfg.mss_max_lookback)
+                )
+            if (bias_flipped or structure_against) and self.trader.close_position(t.ticket, "REVERSAL"):
+                why = "1H bias flipped against it" if bias_flipped else "15M structure broke against it"
+                self.notify(
+                    f"[GOLDMINE] REVERSAL EXIT {self.config.symbol} ticket {t.ticket}: {why} before the ratchet "
+                    "locked in any profit - closed now instead of riding to the original stop."
+                )
         self._state["trade_mgmt"] = mgmt
 
     def _rates(self, broker: str, tf: Any, count: int, volume: bool) -> pd.DataFrame | None:

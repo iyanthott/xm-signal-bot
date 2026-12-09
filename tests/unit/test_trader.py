@@ -27,6 +27,10 @@ class FakeMT5:
     ORDER_FILLING_RETURN = 2
     TRADE_RETCODE_DONE = 10009
     DEAL_ENTRY_OUT = 1
+    TIMEFRAME_M1 = 1
+    TIMEFRAME_M5 = 5
+    TIMEFRAME_M15 = 15
+    TIMEFRAME_H1 = 60
 
     def __init__(self, mode: int = 0, balance: float = 10000.0) -> None:
         self.mode = mode
@@ -81,6 +85,11 @@ class FakeMT5:
 
     def last_error(self):
         return (1, "err")
+
+    def copy_rates_from_pos(self, *_a, **_kw):
+        """No candle data by default (matches real MT5 returning None when unavailable) -- tests
+        that need real OHLC should monkeypatch this directly."""
+        return None
 
 
 def make_signal(symbol="XAUUSD", direction=Direction.BUY, scenario=Scenario.BUY_S1, dist=5.0) -> Signal:

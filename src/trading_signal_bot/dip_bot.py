@@ -7,6 +7,9 @@ Rules (exactly what research/strategy_lab.py `dip` backtested, 2011-2026, net of
   stop  : 2 x ATR(14) of the daily bars below entry (broker-side stop loss)
   exit  : first daily close above its 5-day average -> sell at the next open;
           or after 10 daily bars in the trade (time stop)
+  ratchet: Adrian's fleet-wide TP/SL ladder (trading_signal_bot.ratchet) runs alongside the rules
+          above on every poll (not gated on the daily bar) and can close the trade for profit on
+          its own if price reaches the ladder's final target first.
   long only, one position per market
 
 Backtest (US500 + NAS100, 1% risk/trade): 401 trades, 73% win, PF 1.59, about +3%/year, worst drawdown 9%.
@@ -34,6 +37,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from trading_signal_bot import ratchet
 from trading_signal_bot.models import Direction, Scenario, Signal
 from trading_signal_bot.trader import DemoTrader, TradeConfig
 
@@ -192,6 +196,21 @@ class DipBot:
         if df is None or tick is None:
             return
         forming, closed = df.iloc[-1], df.iloc[:-1].reset_index(drop=True)
+
+        # TP/SL ratchet: every poll, independent of the once-a-day signal cadence below.
+        # Namespaced per label: manage_open_trades prunes any ticket not in the `open_trades`
+        # it was given, so a dict shared across every market would have each market's call
+        # delete every OTHER market's ticket the moment it ran (found live on Trend 2026-12-09).
+        ratchet.manage_open_trades(
+            self.trader,
+            [t for t in self.trader.open_trades() if t.symbol == label],
+            tick,
+            self._state.setdefault("ratchet", {}).setdefault(label, {}),
+            self.notify,
+            tag="[DIP]",
+        )
+        self._save()
+
         server_now = pd.to_datetime(int(tick.time), unit="s")
         # Act only while the market is live: the quote must have moved since the previous pass
         # (an open index ticks many times per 30s; a closed one does not). Offset-free, unlike clock checks.

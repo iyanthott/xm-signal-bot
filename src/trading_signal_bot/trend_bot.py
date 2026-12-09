@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from trading_signal_bot import ratchet
 from trading_signal_bot.dip_bot import _atr
 from trading_signal_bot.models import Direction, Scenario, Signal
 from trading_signal_bot.trader import DemoTrader, TradeConfig
@@ -174,6 +175,22 @@ class TrendBot:
         if df is None or tick is None:
             return
         forming, closed = df.iloc[-1], df.iloc[:-1].reset_index(drop=True)
+
+        # TP/SL ratchet: every poll, independent of the once-a-day signal cadence below.
+        # Namespaced per label: manage_open_trades prunes any ticket not in the `open_trades`
+        # it was given, so a shared dict across all 4 markets would have each label's call
+        # delete every OTHER label's ticket the moment it ran (found live 2026-12-09 - BTC's
+        # entry was created then wiped within the same poll by the ETH/JP225/NFLX calls).
+        ratchet.manage_open_trades(
+            self.trader,
+            [t for t in self.trader.open_trades() if t.symbol == label],
+            tick,
+            self._state.setdefault("ratchet", {}).setdefault(label, {}),
+            self.notify,
+            tag="[TREND]",
+        )
+        self._save()
+
         server_now = pd.to_datetime(int(tick.time), unit="s")
         prev_tick = self._last_tick.get(label)
         self._last_tick[label] = int(tick.time)

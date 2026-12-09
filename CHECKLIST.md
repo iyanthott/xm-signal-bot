@@ -1,6 +1,95 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-04 (all 9 bots relaunched from a full PC/MT5 restart; Goldmine gets two new opt-in
+Last updated: 2026-12-09 (ratchet deploy, cross-market ratchet-state bug found and fixed, live). Deployed
+the fleet-wide ratchet (below) by restarting all 7 wired bots' local processes - no Task Scheduler task
+exists on this machine (`Get-ScheduledTask -TaskName "TradingSignalBot"` returns nothing); every bot
+actually runs as a direct `poetry run python -m trading_signal_bot.<bot>` process, contradicting this
+file's old §EC2 Deployment section (still describes Task Scheduler/NSSM) - flagging per CLAUDE.md §4,
+not silently reinterpreting; that section needs Adrian's correction, not a guess from me.
+Migrated Goldmine's live open position (ticket 1074810459) from its old `trade_mgmt` shape to the new
+ratchet's - safe because `partial_done`/`breakeven_done`/`trailing_active` were all still false, i.e. the
+broker SL had never been touched, so re-deriving `tier=0` from the real tracked trade on first poll is
+exactly equivalent. Verified via state file after restart.
+**Bug found and fixed while verifying the deploy** (not caught by any test beforehand - found live, on
+Trend's one open BTC position, which sat with an empty ratchet state for 20+ minutes across 3 restarts
+despite BTCUSD data and the ratchet logic both verified independently healthy): `manage_open_trades`
+prunes any ticket not present in the `open_trades` list it's given. Every ratchet-wired bot calls it ONCE
+PER MARKET LABEL with a dict shared across every label (`self._state.setdefault("ratchet", {})`) and that
+label's own open trades only - so the moment any OTHER label's call ran in the same poll, it saw an empty
+`live` set and deleted every ticket that didn't belong to it, including the one another label's call had
+*just* created. For a bot running one market (GAP, Goldmine) this never triggers; for every multi-market
+bot it fires on literally every poll. Confirmed live and currently affected in production: Trend (BTC/
+ETH/JP225/NFLX), Dip (5 markets), VBO (ETH/BRENT/OIL - its BRENT position had silently had NO ratchet
+state at all, every poll, since deploy), CBO (GOLD/NVDA), FBD (3 JPY pairs) - 5 of 7 ratchet-wired bots.
+Net effect while broken: ratchet silently never protects more than one open position's worth of state at
+a time per bot, with no error logged (a guard, not an exception, so nothing shows in the logs) - a real
+protection gap, not cosmetic.
+Fix: namespace the ratchet dict per label - `self._state.setdefault("ratchet", {}).setdefault(label, {})`
+- in `dip_bot.py`, `cbo_bot.py`, `fbd_bot.py`, `gap_bot.py` (harmless there, single-market, future-proofed
+anyway), `trend_bot.py`, and VBO's `vbo_bot.py`. New regression test
+`test_ratchet_state_for_one_market_survives_another_markets_poll_in_the_same_step` in
+`tests/unit/test_trend_bot.py`. VBO's live state (the only one with real tier-0 entries already
+persisted) migrated by reshaping in place under each ticket's correct label - confirmed correct state for
+both BRENT and OIL after restart. Trend/Dip/CBO/FBD/GAP's ratchet dicts were empty at the time (no
+positions, or the one position's entry had just been getting wiped), so nothing to reshape there - they
+simply re-initialize correctly under the new nested shape on next use.
+Full suite: 365 tests, 362 pass (same 3 pre-existing `test_vwma_div_bot.py` config-loading failures as
+every session since 2026-12-04, unrelated). All 7 ratchet-wired bots' live processes stopped and restarted
+with the fix; confirmed via each bot's state file and log that ratchet state now persists correctly
+across polls, and (for VBO) across two simultaneously open positions.
+No git commit/push performed this round (not requested - current branch `feature/settings-editor` still
+has this plus the rest of the ratchet work uncommitted).
+Previous: 2026-12-09 (fleet-wide TP/SL ratchet - Adrian's rule, confirmed via his spreadsheet plus two
+rounds of corrections caught from his own edits/notes. Final confirmed design: checkpoints climb
+geometrically from entry, each 1.5x the R-multiple of the one before it (1.5R, 2.25R, 3.375R, 5.0625R,
+... - unbounded, never capped). Checkpoints 1-3 each take a 25% partial close of the ORIGINAL position
+size (75% total); the remaining 25% is an uncapped runner. Reaching a checkpoint ratchets the stop up to
+80% of THAT checkpoint's own R-multiple (1.2R, 1.8R, 2.7R, 4.05R, ...) - always broker-valid, since the
+new stop is only ever set to a level price has already reached. Checkpoint 4 onward: no more partial
+closes, the runner just keeps trailing indefinitely ("the trade will continue until the SL is reached,
+there is no stopping if the signal is in our favor" - Adrian's note) - there is no final take-profit.
+Confirmed against an xlsx I built for him (live formulas, not hardcoded) after he hand-edited it twice to
+correct the SL multiplier (x0.8 of the checkpoint's own trigger, not x1.2 of the prior one - both give the
+same numbers one tier apart, but his edit is the one that generalizes to an unbounded ladder) and to flag
+the "no stopping" behavior.
+New shared module `ratchet.py` (`RatchetState`, `tier_trigger_r`, `tier_sl_r`, `advance_tier`, `sl_price`,
+`manage_open_trades`) + `tests/unit/test_ratchet.py` (19 tests). Wired into all 7 live bots:
+  - Dip/CBO/FBD/Trend/VBO/GAP: added ALONGSIDE each bot's existing rule-based exits (per Adrian's explicit
+    choice when asked whether to replace or augment) - new `ratchet` key in each bot's own state file,
+    checked every poll (decoupled from each bot's once-a-day entry/exit-rule cadence, since the ratchet
+    needs to react to price intraday, not just at the daily bar close). GAP (already intraday/every-poll)
+    and VBO (already every-poll for its time-stop) needed no cadence change, just the new state.
+  - Goldmine (`vwma_div_bot.py`): SWITCHED to this ratchet, replacing its own previous bot-managed 1R/2R/3R
+    + 50%-partial-close ladder (Adrian's rule explicitly named "all bots including Jay"). The 2026-12-09
+    reversal-protection check (below) now gates on ratchet tier 0 instead of "pre-TP1"; same backtest
+    evidence still applies since tier 0 = no profit locked in yet, same condition the backtest covered.
+  - Power of 2 (`p2_forwardtest_bot.py`) left untouched: separately-approved static rr=2.0 bracket,
+    forward-test scope - out of this round, flag to Adrian if he wants it folded in later.
+  Also fixed a test-fixture gap found along the way (not a production bug): `tests/unit/test_dip_bot.py`'s
+  own `FakeMT5` (shared by Dip/CBO/FBD/Trend/VBO/GAP's tests) treated ANY order referencing a position -
+  including a stop-loss modify, and any partial close - as a full close, since none of those bots had ever
+  exercised either before. Fixed to handle `TRADE_ACTION_SLTP` as a no-op (the real SL field lives on the
+  tracked trade, not the fake position) and to only remove a position when the requested close volume
+  consumes what's left, shrinking it otherwise.
+  Full suite: 365 tests, 362 pass (same 3 pre-existing `test_vwma_div_bot.py` config-loading failures
+  as every session since 2026-12-04, unrelated - see below).
+Previous: 2026-12-09 (Goldmine reversal protection added - PRE-TP1 only, close the whole position
+immediately if the 1H bias flips against the trade or 15M market structure breaks against it, instead of
+riding to the original swing stop; backtested against Goldmine's real signal logic replayed over its own
+historical data (78 real armed setups, Aug-Nov 2026 - the window MT5's M1 maxbars limit allows): baseline
+PF 0.81 (net -$43.50, worst single trade -$101.00) vs with this check PF 2.17 (net +$104.09, worst trade
+-$17.96); max drawdown cut from $165.64 to $32.86. Small sample, no train/test split possible (Goldmine's
+own signals are too rare to hold one out), so directional not statistically conclusive - flagged to Jay
+since it's his bot and changes behavior beyond his original PDF spec. Code: `vwma_div_bot.py`
+`_manage_open_trades` (reuses the same `bearish_mss`/`bullish_mss` functions already used for entry
+confluence, plus the already-cached `bias` state - no new indicators). 3 new unit tests
+(`test_manage_open_trades_closes_pre_tp1_on_bias_flip`, `..._on_opposing_15m_structure`,
+`..._ignores_reversal_signals_once_past_tp1`); also fixed the shared `FakeMT5` test double (added
+`TIMEFRAME_*` constants + a default `copy_rates_from_pos` returning None) since this was the first
+`_manage_open_trades` path to need live rates. 361 tests, 358 pass (same 3 pre-existing
+`test_vwma_div_bot.py` config-loading failures as every session since 2026-12-04 - read the real live
+`remote_settings_state.json`, not a regression here).)
+Previous: 2026-12-04 (all 9 bots relaunched from a full PC/MT5 restart; Goldmine gets two new opt-in
 15M confirmations from Jay's CRT/support-resistance follow-up PDF - S/R rejection + CRT liquidity sweep,
 both default OFF, `min_additional_confirmations` bound widened 0-4 -> 0-6; bot repo commit `ba559d8`
 pushed, xm-web commit `cb56313` pushed and deployed to prod (run `47266099444`, verified live via

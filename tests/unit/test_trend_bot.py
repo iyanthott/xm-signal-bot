@@ -9,7 +9,7 @@ import pytest
 from test_dip_bot import FakeMT5
 
 from trading_signal_bot.models import Direction
-from trading_signal_bot.trader import DemoTrader
+from trading_signal_bot.trader import DemoTrader, _Tracked
 from trading_signal_bot.trend_bot import (
     TREND_MAGIC,
     TrendBot,
@@ -144,6 +144,28 @@ def test_exits_long_on_close_below_20_day_low(tmp_path):
     closed = [m for m in msgs if "TRADE CLOSED" in m]
     assert len(closed) == 1 and "20-day low" in closed[0] and closed[0].startswith("[TREND]")
     assert trader.open_trades() == [] and len(mt5.sent) == 2  # no new entry: not a 55-day low
+
+
+def test_ratchet_state_for_one_market_survives_another_markets_poll_in_the_same_step(tmp_path):
+    """Regression (live incident, 2026-12-09): manage_open_trades prunes any ticket not in
+    the `open_trades` it was given. step() calls it once per market with that market's own
+    open trades only, so a ratchet dict shared across every market had each market's call
+    delete every OTHER market's ticket the instant it ran - wiping a brand-new BTC entry
+    within the same poll, before it was ever saved for good. Namespacing by label fixes it."""
+    mt5 = FakeMT5(with_forming(uptrend()))
+    bot, trader, _ = make_bot(tmp_path, mt5, markets={"BTC": "BTCUSD", "ETH": "ETHUSD"})
+    trader._tracked[1] = _Tracked(
+        ticket=1, symbol="BTC", direction="SELL", volume=0.01, entry=62059.65, sl=50661.33,
+        tp=0.0, risk_money=50.0, scenario="TREND_BREAKOUT", opened_utc="2026-11-20T00:00:00+00:00",
+    )
+    trader._tracked[2] = _Tracked(
+        ticket=2, symbol="ETH", direction="BUY", volume=0.1, entry=2000.0, sl=1900.0,
+        tp=0.0, risk_money=50.0, scenario="TREND_BREAKOUT", opened_utc="2026-11-20T00:00:00+00:00",
+    )
+    bot.step()
+    ratchet_state = bot._state.get("ratchet", {})
+    assert "1" in ratchet_state.get("BTC", {}), "BTC ratchet entry must survive the ETH call in the same poll"
+    assert "2" in ratchet_state.get("ETH", {}), "ETH ratchet entry must survive the BTC call in the same poll"
 
 
 def test_reverses_on_a_close_below_the_55_day_low(tmp_path):

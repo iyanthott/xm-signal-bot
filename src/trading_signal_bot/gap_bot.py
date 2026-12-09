@@ -36,6 +36,7 @@ from typing import Any
 
 import pandas as pd
 
+from trading_signal_bot import ratchet
 from trading_signal_bot.models import Direction, Scenario, Signal
 from trading_signal_bot.trader import DemoTrader, TradeConfig
 
@@ -168,6 +169,20 @@ class GapBot:
         if prev is None or int(tick.time) <= prev:
             return  # quote not moving: market closed or feed stalled
 
+        # TP/SL ratchet: every poll, independent of the once-a-day signal cadence below.
+        # Namespaced per label: manage_open_trades prunes any ticket not in the `open_trades`
+        # it was given, so a dict shared across every market would have each market's call
+        # delete every OTHER market's ticket the moment it ran (found live on Trend 2026-12-09).
+        ratchet.manage_open_trades(
+            self.trader,
+            [t for t in self.trader.open_trades() if t.symbol == label],
+            tick,
+            self._state.setdefault("ratchet", {}).setdefault(label, {}),
+            self.notify,
+            tag="[GAP]",
+        )
+        self._save_state()
+
         day = str(now.date())
         exit_at = now.normalize() + pd.Timedelta(hours=self.config.exit_hm[0], minutes=self.config.exit_hm[1])
         for t in [t for t in self.trader.open_trades() if t.symbol == label]:
@@ -258,6 +273,9 @@ class GapBot:
 
     def _decide(self, label: str, day: str) -> None:
         self._state["decided_day"][label] = day
+        self._save_state()
+
+    def _save_state(self) -> None:
         live = {str(t.ticket) for t in self.trader.open_trades()}
         self._state["entry_day"] = {k: v for k, v in self._state["entry_day"].items() if k in live}
         try:

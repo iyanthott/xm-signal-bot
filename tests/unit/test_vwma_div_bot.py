@@ -244,7 +244,7 @@ def make_bot(tmp_path, mt5: FakeMT5, **cfg_kw) -> tuple[VwmaDivBot, DemoTrader, 
     return bot, trader, msgs
 
 
-def test_1m_trigger_enters_trade_and_sets_tp_levels(tmp_path) -> None:
+def test_1m_trigger_enters_trade_and_seeds_ratchet_state(tmp_path) -> None:
     mt5 = FakeMT5()  # ask=2000.10, bid=2000.00
     bot, trader, _ = make_bot(tmp_path, mt5)
     bot._state["pending"] = {
@@ -260,14 +260,15 @@ def test_1m_trigger_enters_trade_and_sets_tp_levels(tmp_path) -> None:
     assert req["sl"] == pytest.approx(1995.10)
 
     t = trader.open_trades()[0]
-    r = t.entry - 1995.10
     m = bot._state["trade_mgmt"][str(t.ticket)]
-    assert m["tp1"] == pytest.approx(t.entry + r)
-    assert m["tp2"] == pytest.approx(t.entry + 2 * r)
-    assert m["tp3"] == pytest.approx(t.entry + 3 * r)
-    assert m["partial_done"] is False
-    assert m["breakeven_done"] is False
-    assert m["trailing_active"] is False
+    assert m["direction"] == "BUY"  # the ratchet itself seeds tier/risk/is_buy/entry_price on its first poll
+
+    bot._manage_open_trades()
+    m = bot._state["trade_mgmt"][str(t.ticket)]
+    assert m["tier"] == 0
+    assert m["risk"] == pytest.approx(t.entry - 1995.10)
+    assert m["is_buy"] is True
+    assert m["entry_price"] == pytest.approx(t.entry)
 
 
 def test_1m_trigger_ignores_non_confirming_candle(tmp_path) -> None:
@@ -294,49 +295,68 @@ def test_pending_setup_expires_without_1m_confirmation(tmp_path) -> None:
     assert any("EXPIRED" in m for m in msgs)
 
 
-def test_manage_open_trades_partial_closes_and_moves_to_breakeven_at_tp1(tmp_path) -> None:
+def test_manage_open_trades_ratchet_takes_partial_and_moves_sl_at_checkpoint_1(tmp_path) -> None:
     mt5 = FakeMT5()  # ask=2000.10, bid=2000.00 (fixed)
     bot, trader, msgs = make_bot(tmp_path, mt5)
-    bot._enter("BUY", sl=1995.10, tick=mt5.symbol_info_tick("GOLD"))
+    bot._enter("BUY", sl=1995.10, tick=mt5.symbol_info_tick("GOLD"))  # entry 2000.10, risk 5.0
     t = trader.open_trades()[0]
     original_volume = t.volume
-    m = bot._state["trade_mgmt"][str(t.ticket)]
-    m["tp1"], m["tp2"] = 1999.0, 2010.0  # TP1 already behind the fixed bid (2000.00); TP2 is not
+
+    # price has rallied to checkpoint 1: entry + 1.5R = 2000.10 + 1.5*5.0 = 2007.60
+    mt5.symbol_info_tick = lambda *_a: NS(ask=2007.70, bid=2007.60)
 
     bot._manage_open_trades()
 
-    assert m["partial_done"] is True
-    assert m["breakeven_done"] is True
-    assert m["trailing_active"] is False
-    # "half" is rounded DOWN to the 0.01 volume step, so 0.15 lots -> close 0.07, not an exact half
-    closed = round(math.floor(original_volume / 2 / 0.01 + 1e-9) * 0.01, 8)
-    assert trader.open_trades()[0].volume == pytest.approx(original_volume - closed)
-    assert any("PARTIAL CLOSE" in msg for msg in msgs)
-    assert any("BREAKEVEN" in msg for msg in msgs)
-    sltp_requests = [r for r in mt5.sent if r.get("action") == mt5.TRADE_ACTION_SLTP]
-    assert len(sltp_requests) == 1 and sltp_requests[0]["sl"] == pytest.approx(t.entry)
-
-
-def test_manage_open_trades_activates_trailing_and_ratchets_stop_after_tp2(tmp_path) -> None:
-    mt5 = FakeMT5()
-    bot, trader, msgs = make_bot(tmp_path, mt5)
-    bot._enter("BUY", sl=1995.10, tick=mt5.symbol_info_tick("GOLD"))  # entry 2000.10, r=5.0
-    t = trader.open_trades()[0]
     m = bot._state["trade_mgmt"][str(t.ticket)]
-    m["partial_done"], m["breakeven_done"] = True, True  # TP1 already handled in an earlier poll
+    assert m["tier"] == 1
+    assert m["partials_done"] == [1]
+    assert any("RATCHET" in msg and "tier 0->1" in msg for msg in msgs)
 
-    # price has since rallied well past TP2 (2010.10)
-    mt5.symbol_info_tick = lambda *_a: NS(ask=2011.10, bid=2011.00)
+    deal_requests = [r for r in mt5.sent if r.get("position") == t.ticket]
+    assert any(r["comment"].endswith("partial") for r in deal_requests)  # the 25% partial close fired
+    assert trader.open_trades()[0].volume < original_volume
 
-    bot._manage_open_trades()
-
-    assert m["trailing_active"] is True
-    assert any("TRAILING ACTIVE" in msg for msg in msgs)
     sltp_requests = [r for r in mt5.sent if r.get("action") == mt5.TRADE_ACTION_SLTP]
     assert len(sltp_requests) == 1
-    expected_sl = 2011.00 - m["r"]  # bid - R, the trailing distance
+    expected_sl = t.entry + 1.2 * 5.0
     assert sltp_requests[0]["sl"] == pytest.approx(expected_sl)
     assert trader.open_trades()[0].sl == pytest.approx(expected_sl)
+
+
+def test_manage_open_trades_ratchet_keeps_climbing_with_no_final_take_profit(tmp_path) -> None:
+    """Past checkpoint 3 there is no more scheduled profit-take - the runner just keeps trailing."""
+    mt5 = FakeMT5()
+    bot, trader, msgs = make_bot(tmp_path, mt5)
+    bot._enter("BUY", sl=1995.10, tick=mt5.symbol_info_tick("GOLD"))  # entry 2000.10, risk 5.0
+    t = trader.open_trades()[0]
+    bot._state["trade_mgmt"][str(t.ticket)].update(
+        {
+            "tier": 3,
+            "risk": 5.0,
+            "is_buy": True,
+            "entry_price": t.entry,
+            "original_volume": t.volume,
+            "partials_done": [1, 2, 3],
+        }
+    )
+
+    # checkpoint 4: entry + 5.0625R = 2000.10 + 25.3125 = 2025.4125
+    checkpoint4 = t.entry + 5.0625 * 5.0
+    mt5.symbol_info_tick = lambda *_a: NS(ask=checkpoint4 + 0.1, bid=checkpoint4)
+
+    bot._manage_open_trades()
+
+    m = bot._state["trade_mgmt"][str(t.ticket)]
+    assert m["tier"] == 4
+    assert m["partials_done"] == [1, 2, 3]  # unchanged: checkpoint 4 takes no partial
+
+    close_requests = [r for r in mt5.sent if r.get("comment", "").endswith("exit")]
+    assert close_requests == []  # no full close -- the trade is still open and still has a ticket
+    assert trader.open_trades()[0].exit_reason == ""
+
+    sltp_requests = [r for r in mt5.sent if r.get("action") == mt5.TRADE_ACTION_SLTP]
+    assert len(sltp_requests) == 1
+    assert sltp_requests[0]["sl"] == pytest.approx(t.entry + 4.05 * 5.0)
 
 
 def test_manage_open_trades_drops_mgmt_entry_for_a_position_closed_elsewhere(tmp_path) -> None:
@@ -349,6 +369,72 @@ def test_manage_open_trades_drops_mgmt_entry_for_a_position_closed_elsewhere(tmp
     trader.poll_closed()  # this is what actually drops it from trader's own tracked positions
     bot._manage_open_trades()
     assert str(ticket) not in bot._state["trade_mgmt"]
+
+
+def test_manage_open_trades_closes_pre_tp1_on_bias_flip(tmp_path) -> None:
+    mt5 = FakeMT5()
+    bot, trader, msgs = make_bot(tmp_path, mt5)
+    bot._enter("BUY", sl=1995.10, tick=mt5.symbol_info_tick("GOLD"))
+    t = trader.open_trades()[0]
+    bot._state["bias"] = "SELL"  # 1H bias has flipped against the open BUY
+
+    bot._manage_open_trades()
+
+    # the close order is sent for the FULL volume (not a TP1-style 50% partial), and the tracked
+    # position records why -- trade_mgmt itself only drops the ticket on the NEXT poll, once
+    # trader.poll_closed() notices the position is actually gone (same lag as any other close).
+    close_requests = [r for r in mt5.sent if r.get("position") == t.ticket]
+    assert len(close_requests) == 1 and close_requests[0]["volume"] == pytest.approx(t.volume)
+    assert trader.open_trades()[0].exit_reason == "REVERSAL"
+    assert any("REVERSAL EXIT" in m and "bias flipped" in m for m in msgs)
+
+
+def test_manage_open_trades_closes_pre_tp1_on_opposing_15m_structure(tmp_path, monkeypatch) -> None:
+    import trading_signal_bot.vwma_div_bot as mod
+
+    mt5 = FakeMT5()
+    fake_15m = _ohlc_frame([2000.0] * 70)
+    fake_15m.insert(0, "time", range(len(fake_15m)))  # just needs >= mss_max_lookback bars
+    mt5.copy_rates_from_pos = lambda *_a, **_kw: fake_15m
+    monkeypatch.setattr(mod, "bearish_mss", lambda *a, **k: True)  # structure broke against the BUY
+    monkeypatch.setattr(mod, "bullish_mss", lambda *a, **k: False)
+    bot, trader, msgs = make_bot(tmp_path, mt5)
+    bot._enter("BUY", sl=1995.10, tick=mt5.symbol_info_tick("GOLD"))
+    t = trader.open_trades()[0]
+    bot._state["bias"] = "NEUTRAL"  # bias itself hasn't flipped -- only 15M structure has
+
+    bot._manage_open_trades()
+
+    close_requests = [r for r in mt5.sent if r.get("position") == t.ticket]
+    assert len(close_requests) == 1 and close_requests[0]["volume"] == pytest.approx(t.volume)
+    assert trader.open_trades()[0].exit_reason == "REVERSAL"
+    assert any("REVERSAL EXIT" in m and "structure broke" in m for m in msgs)
+
+
+def test_manage_open_trades_ignores_reversal_signals_once_past_tier_zero(tmp_path) -> None:
+    """Reversal protection must not fire once the ratchet has already locked in a tier."""
+    mt5 = FakeMT5()  # ask=2000.10, bid=2000.00 (fixed) -- flat, so the ratchet itself won't advance
+    bot, trader, msgs = make_bot(tmp_path, mt5)
+    bot._enter("BUY", sl=1995.10, tick=mt5.symbol_info_tick("GOLD"))
+    t = trader.open_trades()[0]
+    bot._state["trade_mgmt"][str(t.ticket)].update(
+        {
+            "tier": 1,
+            "risk": 5.0,
+            "is_buy": True,
+            "entry_price": t.entry,
+            "original_volume": t.volume,
+            "partials_done": [1],
+        }
+    )
+    bot._state["bias"] = "SELL"  # bias has flipped, but it's too late to matter
+
+    bot._manage_open_trades()
+
+    assert str(t.ticket) in bot._state["trade_mgmt"]  # still open
+    close_requests = [r for r in mt5.sent if r.get("position") == t.ticket]
+    assert close_requests == []
+    assert not any("REVERSAL EXIT" in m for m in msgs)
 
 
 # ---------------------------------------------------------------- website settings (Goldmine)

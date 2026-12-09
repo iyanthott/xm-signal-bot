@@ -20,6 +20,7 @@ class FakeMT5:
     ACCOUNT_TRADE_MODE_DEMO = 0
     SYMBOL_TRADE_MODE_FULL = 4
     TRADE_ACTION_DEAL = 1
+    TRADE_ACTION_SLTP = 6
     ORDER_TYPE_BUY = 0
     ORDER_TYPE_SELL = 1
     ORDER_TIME_GTC = 0
@@ -101,9 +102,14 @@ class FakeMT5:
 
     def order_send(self, req):
         self.sent.append(req)
-        if "position" in req:  # closing deal
+        if req.get("action") == self.TRADE_ACTION_SLTP:
+            pass  # stop-loss ratchet: the tracked trade's own .sl is updated by the caller, not here
+        elif "position" in req:  # closing or partial-closing deal
             pos = next(p for p in self.positions if p.ticket == req["position"])
-            self.positions.remove(pos)
+            if req["volume"] >= pos.volume - 1e-9:  # nothing meaningful left open -> full close
+                self.positions.remove(pos)
+            else:
+                pos.volume = round(pos.volume - req["volume"], 8)
             self.deals.append(
                 NS(
                     position_id=pos.ticket,

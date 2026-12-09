@@ -32,6 +32,7 @@ from typing import Any
 
 import pandas as pd
 
+from trading_signal_bot import ratchet
 from trading_signal_bot.dip_bot import _atr, _rsi
 from trading_signal_bot.models import Direction, Scenario, Signal
 from trading_signal_bot.trader import DemoTrader, TradeConfig
@@ -147,6 +148,21 @@ class FbdBot:
         if df is None or tick is None:
             return
         forming, closed = df.iloc[-1], df.iloc[:-1].reset_index(drop=True)
+
+        # TP/SL ratchet: every poll, independent of the once-a-day signal cadence below.
+        # Namespaced per label: manage_open_trades prunes any ticket not in the `open_trades`
+        # it was given, so a dict shared across every market would have each market's call
+        # delete every OTHER market's ticket the moment it ran (found live on Trend 2026-12-09).
+        ratchet.manage_open_trades(
+            self.trader,
+            [t for t in self.trader.open_trades() if t.symbol == label],
+            tick,
+            self._state.setdefault("ratchet", {}).setdefault(label, {}),
+            self.notify,
+            tag="[FBD]",
+        )
+        self._save()
+
         server_now = pd.to_datetime(int(tick.time), unit="s")
         # act only while the market is live: the quote must have moved since the previous pass
         prev_tick = self._last_tick.get(label)
