@@ -26,6 +26,7 @@ class FakeMT5:
     ORDER_FILLING_IOC = 1
     ORDER_FILLING_RETURN = 2
     TRADE_RETCODE_DONE = 10009
+    TRADE_RETCODE_MARKET_CLOSED = 10018
     DEAL_ENTRY_OUT = 1
     TIMEFRAME_M1 = 1
     TIMEFRAME_M5 = 5
@@ -39,6 +40,7 @@ class FakeMT5:
         self.positions: list[NS] = []
         self.deals: list[NS] = []
         self.retcode = 10009
+        self.market_closed = False
         self.info = NS(
             trade_mode=4, point=0.01, digits=2, trade_stops_level=10, trade_tick_size=0.01,
             trade_tick_value=1.0, volume_step=0.01, volume_min=0.01, volume_max=50.0, filling_mode=2,
@@ -63,6 +65,11 @@ class FakeMT5:
         if position is not None:
             return [d for d in self.deals if d.position_id == position]
         return list(self.deals)
+
+    def order_check(self, req):
+        if self.market_closed:
+            return NS(retcode=self.TRADE_RETCODE_MARKET_CLOSED, comment="Market closed")
+        return NS(retcode=self.TRADE_RETCODE_DONE, comment="Done")
 
     def order_send(self, req):
         self.sent.append(req)
@@ -356,3 +363,46 @@ def test_other_bots_positions_are_ignored(tmp_path):
     t = DemoTrader(cfg, mt5, lambda s: s, lambda m: msgs.append(m) or True, now_fn=lambda: NOW)
     t.on_signal(make_signal(scenario=Scenario.BUY_M1, dist=1.7))
     assert len(mt5.sent) == 1  # the M15 bot's open GOLD trade does not block the M1 bot
+
+
+def test_market_closed_defers_new_trade_quietly(tmp_path):
+    # trade_mode alone is unreliable (confirmed live on a real closed session: it stays
+    # FULL) - order_check is what actually catches this, so entries must be gated on it.
+    mt5 = FakeMT5()
+    mt5.market_closed = True
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    assert mt5.sent == []  # order_send never called - no wasted/doomed request
+    assert msgs == []  # no Telegram spam for an expected, recurring condition
+
+
+def test_market_closed_defers_close_quietly_and_retries_later(tmp_path):
+    mt5 = FakeMT5()
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    msgs.clear()
+    mt5.market_closed = True
+    assert t.close_position(555, "exit rule") is False
+    assert msgs == []  # no "CLOSE FAILED ... Will retry" spam while the session is closed
+    mt5.market_closed = False
+    assert t.close_position(555, "exit rule") is True  # same ticket still closes once the market reopens
+
+
+def test_market_closed_defers_partial_close_quietly(tmp_path):
+    mt5 = FakeMT5()
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    msgs.clear()
+    mt5.market_closed = True
+    assert t.partial_close(555, 0.1, "TP1") is False
+    assert msgs == []
+    assert t.open_trades()[0].volume == pytest.approx(0.2)  # untouched, nothing was sent
+
+
+def test_market_closed_defers_stop_loss_modify_quietly(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    mt5.market_closed = True
+    assert t.modify_stop_loss(555, 2000.10) is False
+    assert t.open_trades()[0].sl != pytest.approx(2000.10)  # unchanged, nothing was sent

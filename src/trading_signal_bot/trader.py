@@ -257,6 +257,15 @@ class DemoTrader:
             if getattr(p, "magic", None) == self.config.magic
         ]
 
+    def _market_closed(self, request: dict[str, Any]) -> bool:
+        """True if sending `request` right now would be rejected because the symbol's
+        trading session is closed. Checked via order_check rather than trade_mode:
+        confirmed live (2026-12-10) that symbol_info().trade_mode stays FULL even while
+        the session is closed for dealing, so trade_mode alone misses this case."""
+        check = self.mt5.order_check(request)
+        code = getattr(check, "retcode", None) if check is not None else None
+        return code == getattr(self.mt5, "TRADE_RETCODE_MARKET_CLOSED", 10018)
+
     def _on_signal(self, signal: Signal) -> None:
         reason = self._eligible(signal)
         if reason is not None:
@@ -373,6 +382,9 @@ class DemoTrader:
             "type_time": self.mt5.ORDER_TIME_GTC,
             "type_filling": self._filling(info),
         }
+        if self._market_closed(request):
+            self._logger.info("trade deferred for %s: market closed", signal.symbol)
+            return
         result = self.mt5.order_send(request)
         done = getattr(self.mt5, "TRADE_RETCODE_DONE", 10009)
         if result is None or getattr(result, "retcode", None) != done:
@@ -439,6 +451,9 @@ class DemoTrader:
             "type_time": self.mt5.ORDER_TIME_GTC,
             "type_filling": self._filling(info),
         }
+        if self._market_closed(request):
+            self._logger.info("close deferred for %s: market closed", ticket)
+            return False
         result = self.mt5.order_send(request)
         if result is None or getattr(result, "retcode", None) != getattr(
             self.mt5, "TRADE_RETCODE_DONE", 10009
@@ -491,6 +506,9 @@ class DemoTrader:
             "type_time": self.mt5.ORDER_TIME_GTC,
             "type_filling": self._filling(info),
         }
+        if self._market_closed(request):
+            self._logger.info("partial close deferred for %s: market closed", ticket)
+            return False
         result = self.mt5.order_send(request)
         if result is None or getattr(result, "retcode", None) != getattr(
             self.mt5, "TRADE_RETCODE_DONE", 10009
@@ -536,6 +554,9 @@ class DemoTrader:
             "tp": t.tp,
             "magic": self.config.magic,
         }
+        if self._market_closed(request):
+            self._logger.info("stop-loss modify deferred for %s: market closed", ticket)
+            return False
         result = self.mt5.order_send(request)
         if result is None or getattr(result, "retcode", None) != getattr(
             self.mt5, "TRADE_RETCODE_DONE", 10009

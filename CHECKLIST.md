@@ -1,6 +1,26 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-09 (ratchet deploy, cross-market ratchet-state bug found and fixed, live). Deployed
+Last updated: 2026-12-10 (market-closed order rejections fixed fleet-wide). Adrian reported repeated
+"market is closed" bot failure messages. Found live: `DemoTrader._close_position`/`_partial_close`/
+`_modify_stop_loss` in `trader.py` had no pre-check before `order_send`, so when a symbol's session was
+closed the broker rejected with `10018 Market closed` every poll (~15-17s) - confirmed actively spamming
+ERROR logs + Telegram "CLOSE FAILED ... Will retry" on VBO's OIL/BRENT positions live, 2026-12-10 ~09:01.
+The open path (`_on_signal`) already had a guard, but it checks `symbol_info().trade_mode == FULL`, which
+I confirmed live is NOT a reliable signal either - queried MT5 directly and trade_mode stayed `FULL` (4) on
+BRENTCash/OILCash/US500Cash while the broker was actively rejecting orders with 10018 (same root cause
+behind the 2026-11-28 "order rejected NAS100: 10018" on P2 forward-test). Fix: added `DemoTrader.
+_market_closed(request)`, which calls `mt5.order_check(request)` (verified live - returns `retcode 0 Done`
+when a close would actually succeed) and compares against `TRADE_RETCODE_MARKET_CLOSED` (10018); wired
+into all 4 order-sending paths (open/close/partial-close/SL-modify) in `trader.py`, one shared file used by
+every bot's `DemoTrader` - no changes needed in the 9 individual bot files. When the market is genuinely
+closed: INFO-level log only, no Telegram notify, returns False so the caller retries next poll exactly as
+before. Any other real rejection reason (bad margin, invalid stops, etc.) still logs ERROR and notifies,
+unchanged. Added `order_check` to both shared test fakes (`test_trader.py::FakeMT5`, used also by
+`test_vwma_div_bot.py`; `test_dip_bot.py::FakeMT5`, used also by Trend/VBO/CBO/FBD/GAP's tests) plus 4 new
+regression tests in `test_trader.py` covering all 4 paths. Full suite: 387 tests, 384 pass (same 3
+pre-existing `test_vwma_div_bot.py` config-loading failures, unrelated, documented since 2026-12-04).
+Committed and pushed to the fork; all 9 bot processes restarted onto the fix.
+Previous: 2026-12-09 (ratchet deploy, cross-market ratchet-state bug found and fixed, live). Deployed
 the fleet-wide ratchet (below) by restarting all 7 wired bots' local processes - no Task Scheduler task
 exists on this machine (`Get-ScheduledTask -TaskName "TradingSignalBot"` returns nothing); every bot
 actually runs as a direct `poetry run python -m trading_signal_bot.<bot>` process, contradicting this

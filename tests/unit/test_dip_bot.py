@@ -28,6 +28,7 @@ class FakeMT5:
     ORDER_FILLING_IOC = 1
     ORDER_FILLING_RETURN = 2
     TRADE_RETCODE_DONE = 10009
+    TRADE_RETCODE_MARKET_CLOSED = 10018
     DEAL_ENTRY_OUT = 1
     TIMEFRAME_D1 = 16408
 
@@ -38,6 +39,7 @@ class FakeMT5:
         self.deals: list[NS] = []
         self.next_ticket = 1000
         self.tick_time = 0
+        self.market_closed = False
         self.set_bars(closes)
         self.info = NS(
             trade_mode=4,
@@ -99,6 +101,11 @@ class FakeMT5:
         if position is not None:
             return [d for d in self.deals if d.position_id == position]
         return list(self.deals)
+
+    def order_check(self, req):
+        if self.market_closed:
+            return NS(retcode=self.TRADE_RETCODE_MARKET_CLOSED, comment="Market closed")
+        return NS(retcode=self.TRADE_RETCODE_DONE, comment="Done")
 
     def order_send(self, req):
         self.sent.append(req)
