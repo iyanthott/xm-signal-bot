@@ -1,7 +1,11 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-14, round 3 ("continue researching more markets while I'm away" - direct
-continuation of the same-day research below; still NOT deployed, uncommitted, awaiting Adrian).
+Last updated: 2026-12-14, CPDS. Adrian reviewed the research below and typed "cpds" - committed
+(`70892c3`), pushed to `origin/feature/settings-editor`, and deployed: `XM_MOM_ENABLED=1` set in
+`.env`, `scripts/run_momentum_bot.ps1` started (crash-restart supervisor), confirmed healthy
+(`MOMENTUM BOT started trading=True markets={NAS100,BTCUSD,US500,GOLD}...`, heartbeat ok,
+open_trades=0, demo account verified). **Bot 10 "Momentum Persistence" is now LIVE on the demo
+account, 4 markets.** Everything below is the full research log that led to this.
 **Dedicated fixed-exit (n, mult) grid (`research/day_trader5_lab.py`) on every remaining market: 9
 more core-liquid (GER40, EURUSD, GBPUSD, USDJPY, GBPJPY, AUDUSD, EURGBP, SOLUSD, ETHUSD) + the full
 28-symbol exotic widened universe from round 1. Result: 0/37 passed - no new markets added to Bot 10.**
@@ -805,18 +809,20 @@ processes on Adrian's PC have been restarted twice this session, most recently o
       additions for `XM_P2_*`. "Deploy" = local processes, and tonight's deploy is "everything off" per Adrian's
       explicit pack-up request, not a restart-and-verify - see the shutdown entry above for what that leaves
       pending for Monday. xm-web untouched this session.
-- [ ] **Bot 10 "Momentum Persistence" (researched + built 2026-12-14, NOT deployed, NOT committed) —
+- [x] **Bot 10 "Momentum Persistence" (researched + built 2026-12-14, LIVE on demo as of CPDS) —
       `src/trading_signal_bot/momentum_bot.py`, magic 570060, `[MOM]`, NAS100 (US100Cash) + BTCUSD +
       US500 (US500Cash) + GOLD, each with its own `(n, body_mult)` via `XM_MOM_PARAMS`.**
       On a closed M15 bar, enters WITH a run of n consecutive same-direction bars (per market: NAS100/
       BTCUSD n=4 mult=1.3, US500 n=5 mult=1.3, GOLD n=4 mult=1.4) each with a body >= mult x the
       20-bar average body; stop 2xATR14, target 2x the stop, 16-bar (4h) time exit — shared across all
       four markets. Full research log (round 1: 8 archetypes, NAS100/BTCUSD passed; round 2: dedicated
-      per-market search added US500/GOLD, rejected US30/EURJPY, plus a 0/60 volatility-only round) is
-      in the 2026-12-14 entries at the top of this file. `XM_MOM_ENABLED` defaults OFF;
-      `scripts/run_momentum_bot.ps1` exists but was never run; own risk breaker (`XM_MOM_RISK_CAP_PCT`),
-      not in Set 1's shared cap. 12 unit tests, all green. **Awaiting Adrian's review before:
-      committing, running the script even in dry-run, or setting `XM_MOM_ENABLED=1`.**
+      per-market search added US500/GOLD, rejected US30/EURJPY, plus a 0/60 volatility-only round;
+      round 3: 37 more markets x M15/M5, 0/74, nothing added) is in the 2026-12-14 entries at the top
+      of this file. Committed `70892c3`, pushed to `origin/feature/settings-editor`. Deployed via
+      CPDS: `XM_MOM_ENABLED=1` in `.env`, `scripts/run_momentum_bot.ps1` running as a crash-restart
+      supervisor, confirmed healthy on startup (demo account verified, heartbeat ok, open_trades=0).
+      Own risk breaker (`XM_MOM_RISK_CAP_PCT`), not in Set 1's shared cap. 12 unit tests, all green.
+      Low frequency (~1-2 trades/month/market) - expect it to be quiet for a while.
 
 ### QA
 - [x] Functional tests passed: 240 tests (unit + integration/replay), all green as of 2026-11-26 PM
