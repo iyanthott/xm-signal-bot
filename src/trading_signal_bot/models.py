@@ -41,6 +41,7 @@ class Scenario(str, Enum):
     P2_DONCHIAN_SCALP = "P2_DONCHIAN_SCALP"  # Power of 2 forward-test: short Donchian scalp
     VWMA_DIV_BUY = "VWMA_DIV_BUY"  # VWMA200+RSI-divergence gold bot, forward-test (vwma_div_bot.py)
     VWMA_DIV_SELL = "VWMA_DIV_SELL"
+    MOMENTUM_PERSISTENCE = "MOMENTUM_PERSISTENCE"  # intraday momentum-persistence bot (momentum_bot.py)
 
 
 class TriggerMode(str, Enum):

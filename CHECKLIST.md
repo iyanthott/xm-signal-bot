@@ -1,6 +1,127 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-10 (market-closed order rejections fixed fleet-wide). Adrian reported repeated
+Last updated: 2026-12-14, round 3 ("continue researching more markets while I'm away" - direct
+continuation of the same-day research below; still NOT deployed, uncommitted, awaiting Adrian).
+**Dedicated fixed-exit (n, mult) grid (`research/day_trader5_lab.py`) on every remaining market: 9
+more core-liquid (GER40, EURUSD, GBPUSD, USDJPY, GBPJPY, AUDUSD, EURGBP, SOLUSD, ETHUSD) + the full
+28-symbol exotic widened universe from round 1. Result: 0/37 passed - no new markets added to Bot 10.**
+The automated robustness filter (>=25% of the 28-combo grid positive both halves) initially flagged
+JP225 (robust_frac 29%, best point n=4/mult=1.8: train PF 1.44/n=32, test PF 1.30/n=27), but manual
+inspection of the surrounding grid rejected it: at n=4, PF bounces 0.94 (mult=1.6) -> 1.44 (mult=1.8)
+-> 0.44 (mult=2.0) -> 0.69 (mult=2.2), with train/test rankings disagreeing across values - an
+isolated noise spike with no coherent neighboring support, the same signature as round 2's rejected
+EURJPY, not a real cluster like NAS100/BTCUSD/US500/GOLD each showed. **Methodology lesson:** counting
+total passing combos anywhere in a grid is not sufficient evidence of robustness on its own - it can
+be satisfied by scattered, unrelated regions (e.g. a thin near-breakeven high-volume grind at one n,
+plus an isolated small-sample spike at another) that don't corroborate each other; always eyeball the
+neighborhood of the chosen best point, not just the robust_frac number, before trusting a pass.
+Every other archetype this project has tried on the exotic universe already showed catastrophic CFD
+spread costs on illiquid symbols (XPTUSD, NGAS, individual stocks) - momentum_persistence confirmed
+the same pattern here (XPTUSD/DOGEUSD/ADAUSD/AAPL all showed PF near 0 in both halves).
+**Same 37 markets re-run on M5** (Adrian: "try M5 and M15 on those same markets") - **0/37 passed,
+and clean this time: every market's robust_frac came back 0%, no false positives to manually check.**
+M5 fared uniformly worse than M15 on every single market - consistent with this project's standing
+verdict that M1/M5 spread economics reject intraday scalping here regardless of the specific rule.
+Combined M15+M5: 0/74. Full suite unaffected (no code changed - this round produced no new builds).
+No bot work needed; just the research log above and this entry.
+**Per-market dedicated search (US500/US30/GOLD/EURJPY):** a 700-combo/market grid (4 n-values x 7
+body-mult x 5 sl x 5 rr) on `research/day_trader3_lab.py`'s `sig_momentum_persistence`, at the SAME
+stop=2xATR/rr=2.0 exit Bot 10 already uses (not a wider sl/rr search, to avoid the exact overfit
+trap round 1 already caught once). Result: **US500 and GOLD cleared, with their own per-market
+params; US30 and EURJPY did not.**
+  - US500 (n=5, body_mult=1.3): 80% of the nearby grid stayed positive both halves; train PF 2.09
+    (n=37, expR 0.46) / test PF 1.65 (n=18, expR 0.33) - the strongest edge found in this whole
+    research effort so far.
+  - GOLD (n=4, body_mult=1.4): 72% of the nearby grid stayed positive both halves; train PF 1.24
+    (n=90, expR 0.11) / test PF 1.13 (n=29, expR 0.06) - real but thinner than US500/NAS100/BTCUSD.
+  - EURJPY: REJECTED. Its earlier round-1 "watchlist" status only existed because that round searched
+    a wide sl/rr grid; at the shared stop=2xATR/rr=2.0 exit every combo failed test (train PF
+    1.18-2.02, test PF always < 1.0, range 0.53-0.89) - a textbook train-overfit, not a real edge.
+  - US30: REJECTED. Best combo at the shared exit barely clears breakeven in test (PF 1.03-1.07, expR
+    0.015-0.036, n=18-28) - too thin a margin to trust with real money; logged as a watchlist only.
+  - Bot 10 "Momentum Persistence" extended from 2 to 4 markets (NAS100, BTCUSD, US500, GOLD), each
+    with its OWN `(n, body_mult)` via a new `XM_MOM_PARAMS` env var (pattern: `dip_bot.py`'s
+    `XM_DIP_IBS_FILTER`), while keeping stop/target/time-exit shared across all four. `markets`
+    default now includes `US500=US500Cash, GOLD=GOLD`. 3 new tests added (12 total): per-market
+    param override, per-market live-vs-backtest signal parity (3 param pairs), and a direct
+    US500-needs-5-bars-not-4 behavioral check. Full suite still green (same 3 pre-existing
+    `test_vwma_div_bot.py` failures, unrelated); ruff clean; mypy has the same pre-existing
+    research-import limitation as before.
+**Volatility-only round (Adrian: "forget chart, focus on volatility alone"):** built
+`research/day_trader4_lab.py` with 4 archetypes using ONLY ATR/true-range/realized-volatility as the
+trigger (no candlestick pattern, no price-channel/support-resistance, no price-position oscillator):
+`vol_squeeze_breakout` (ATR squeeze -> directional break of a band around the squeeze bar's close),
+`vol_expansion_fade` (a true-range spike vs ATR -> fade the spike bar's direction), `vol_inflection_
+momentum` (ATR falling then ticking up -> trade with that bar), `realized_vol_zscore_reversion` (a
+spike in rolling-return-stdev's z-score -> fade the net move over the window). Ran against all 15
+core liquid markets at M15, each already searching its own best param+sl+rr combo per market (same
+best-fit-then-validate harness as every other lab file) - **0/60 combos cleared train+test PF>1 on
+both halves.** Pure volatility, divorced from any price/pattern context, found no edge on this
+universe; every result landed at or below breakeven in test. Not pursued further - no bot built from
+this round.
+Previous entry below (2026-12-14, round 1): Adrian asked, while away for about an hour with "no
+limit on which market": research, test and create 5 new day-trading bots; do not deploy, wait for him.
+Worked solo for the hour; here is the honest result rather than 5 forced picks.
+**What was tried (8 genuinely new archetypes across this session, none overlapping anything already
+rejected in `research/power_of_2_lab.py`'s own do-not-retest list):** breakout_retest (Donchian
+breakout, entry on the pullback retest of the broken level instead of the breakout bar itself),
+liquidity_sweep_reversal (TRUE stop-run - wick beyond an N-bar swing level, closes back inside, fade),
+volatility_regime_breakout (plain Donchian breakout gated to fire only in an ATR-expanding regime),
+failed_breakout_fade (breakout that fails back inside within K bars -> trade the reversal),
+double_confirmation_momentum (RSI(9) AND Stochastic(14,3,3) both exit the same extreme zone together),
+round_number_bounce (static psychological price levels, not historical swings), gap_continuation (the
+mirror of `gap_bot.py` - trades WITH small/moderate gaps instead of fading large ones), and
+momentum_persistence (3-5 consecutive same-direction M15 bars with an above-average body -> enter WITH
+the run, no pullback wait). New research files: `research/day_trader2_lab.py` (first 5 archetypes),
+`research/day_trader3_lab.py` (last 3). Markets: the exotic widened universe Adrian's "no limit" asked
+for - UK100/FRA40/EU50/JP225/AUS200/HK50/CA60/SA40 (indices), SILVER/XPTUSD/OIL/BRENT/NGAS
+(metals/energy), USDCHF/USDCAD/NZDUSD/AUDJPY/EURAUD/CADJPY/CHFJPY (FX), XRPUSD/LTCUSD/DOGEUSD/ADAUSD
+(crypto), TSLA/AMD/NFLX/AAPL (stocks) - 28 new symbols fetched (M15+M5, `data/lab/<KEY>_M15.csv` etc.,
+real spread/point from MT5 `symbol_info` via `data/lab/day_trader2_meta.json`) - AND the already-good
+core liquid markets (GOLD/NAS100/US500/US30/GER40/FX majors/BTC/ETH/SOL), since these specific new
+mechanics had never been tried there either.
+**Result: 0/232 combos cleared train+test on the first 5 archetypes** (112 exotic-market M15 + 60
+core-market M15 + 60 core-market M5) - same pattern as every prior round (`power_of_2_lab` 0/277+0/209,
+`hf_lab` 0/24, M1 rounds 0/30+0/15, `edge_lab`'s rounds, all documented above/in [[xm-bot-sets]]).
+Exotic illiquid markets (XPTUSD, NGAS, individual stock CFDs) were often catastrophic (PF as low as
+0.01-0.05) - wide CFD spread dominates any attempted edge on a short intraday hold, consistent with
+`daily_lab.py`'s own stock-CFD caveats. **Round 2 (3 more archetypes, core markets only) found
+3 "passes" at face value, but two were multiple-testing noise** (15 markets tested; EURJPY's single
+best point showed train PF 2.02 / test PF 0.55 - a textbook overfit, excluded) and `gap_continuation`'s
+apparent near-misses (GOLD/NAS100) evaporated to 0/144 and 0/135 combos under a proper nearby-parameter
+grid (checked specifically, see `research/day_trader3_lab.py` run with `--only gap_continuation`) -
+also excluded.
+**The one real find: `momentum_persistence` on NAS100 and BTCUSD, built as Bot 10 "Momentum
+Persistence" (`src/trading_signal_bot/momentum_bot.py`, `MOM_MAGIC=570060`, label `[MOM]`).** Verified
+with the SAME fixed parameters on both markets (n=4 consecutive bars, body >= 1.3x the 20-bar average,
+stop 2xATR14, target 2x the stop, 16-bar/4h time exit) - NAS100 train PF 1.47 (n=145) / test PF 1.59
+(n=44); BTCUSD train PF 1.27 (n=94) / test PF 1.25 (n=40). Robustness-grid checked (135 nearby combos
+per market, not just the one best-fit point, per this project's normal bar): 62/118 NAS100 combos
+(53%) and 28/90 BTCUSD combos (31%) stayed positive in BOTH halves - a real majority, not a lucky
+corner. Every OTHER archetype tried this session scored 0 passes on NAS100/BTCUSD specifically when
+checked, so this is not "anything works on these two markets" - it is specific to momentum persistence
+there. Low frequency: ~0.1/day combined (roughly 1 trade every 10 days per market) - quality over
+volume, same trade-off this project has made before (FBD, GAP). US500 (38% grid pass rate), US30
+(21%), GOLD/EURJPY/USDJPY (7-21%) showed partial robustness but FAILED the same-fixed-params
+cross-check (train PF <= 1.0 whenever NAS100/BTCUSD's exact params were applied) - logged as a
+watchlist, not built; re-researching them with their own dedicated parameter search is a reasonable
+next step if Adrian wants to push for more markets on this archetype specifically.
+**NOT deployed, per Adrian's explicit instruction.** `XM_MOM_ENABLED` defaults OFF in both the bot's
+own default and `.env.example`; `scripts/run_momentum_bot.ps1` exists (matching every other bot's
+convention) but was never executed this session; no magic-number, Telegram, or dashboard wiring is
+live. Own risk breaker (`XM_MOM_RISK_CAP_PCT`, default 3%) via its own `risk_state_files`, same
+isolation pattern as Power of 2 - confirmed NOT in `risk_guard.DEFAULT_STATE_FILES` (Set 1's shared 5%
+cap) by a dedicated test. New `Scenario.MOMENTUM_PERSISTENCE` added to `models.py`.
+10 new tests in `tests/unit/test_momentum_bot.py` (signal parity vs the research function, BUY/SELL
+entry with ATR stop + RR target, no-signal/short-run/one-position-at-a-time cases, time exit, demo-only
+guard, config defaults/validation, risk-isolation). Full suite: 397 tests, 394 pass (same 3 pre-existing
+`test_vwma_div_bot.py` config-loading failures as every session since 2026-12-04, unrelated). ruff
+clean; mypy has the same pre-existing `research/`-import limitation `p2_forwardtest_bot.py` already has
+(not a new issue). **Nothing committed or pushed this session** - Adrian said "wait for me", so this
+is left for his review: decide whether Momentum Persistence (2 markets, real edge) is enough to commit
+and eventually enable, whether to keep researching toward more of the 5 he asked for, and whether
+US500/US30/GOLD/EURJPY are worth a dedicated per-market parameter search.
+Previous: 2026-12-10 (market-closed order rejections fixed fleet-wide). Adrian reported repeated
 "market is closed" bot failure messages. Found live: `DemoTrader._close_position`/`_partial_close`/
 `_modify_stop_loss` in `trader.py` had no pre-check before `order_send`, so when a symbol's session was
 closed the broker rejected with `10018 Market closed` every poll (~15-17s) - confirmed actively spamming
@@ -684,6 +805,18 @@ processes on Adrian's PC have been restarted twice this session, most recently o
       additions for `XM_P2_*`. "Deploy" = local processes, and tonight's deploy is "everything off" per Adrian's
       explicit pack-up request, not a restart-and-verify - see the shutdown entry above for what that leaves
       pending for Monday. xm-web untouched this session.
+- [ ] **Bot 10 "Momentum Persistence" (researched + built 2026-12-14, NOT deployed, NOT committed) —
+      `src/trading_signal_bot/momentum_bot.py`, magic 570060, `[MOM]`, NAS100 (US100Cash) + BTCUSD +
+      US500 (US500Cash) + GOLD, each with its own `(n, body_mult)` via `XM_MOM_PARAMS`.**
+      On a closed M15 bar, enters WITH a run of n consecutive same-direction bars (per market: NAS100/
+      BTCUSD n=4 mult=1.3, US500 n=5 mult=1.3, GOLD n=4 mult=1.4) each with a body >= mult x the
+      20-bar average body; stop 2xATR14, target 2x the stop, 16-bar (4h) time exit — shared across all
+      four markets. Full research log (round 1: 8 archetypes, NAS100/BTCUSD passed; round 2: dedicated
+      per-market search added US500/GOLD, rejected US30/EURJPY, plus a 0/60 volatility-only round) is
+      in the 2026-12-14 entries at the top of this file. `XM_MOM_ENABLED` defaults OFF;
+      `scripts/run_momentum_bot.ps1` exists but was never run; own risk breaker (`XM_MOM_RISK_CAP_PCT`),
+      not in Set 1's shared cap. 12 unit tests, all green. **Awaiting Adrian's review before:
+      committing, running the script even in dry-run, or setting `XM_MOM_ENABLED=1`.**
 
 ### QA
 - [x] Functional tests passed: 240 tests (unit + integration/replay), all green as of 2026-11-26 PM
