@@ -1,6 +1,19 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-14, CPDS. Adrian reviewed the research below and typed "cpds" - committed
+Last updated: 2026-12-15. Adrian asked "is there a new promising bot? if not let's ditch all the
+tests that are a waste of time." Answer: no - nothing has cleared research since Bot 10 (2026-12-14),
+and that archetype's market search is fairly exhausted. **Retired Set 2 "Power of 2" forward-test bot
+(`p2_forwardtest_bot.py`, live since 2026-11-28 "for validation" despite failing research)** based on
+real MT5 closed-deal history pulled for its 3 strategies over those 17 days: bb_breakout 5 trades/40%
+win rate/net -$22.58; session_overlap_momentum 0 signals fired at all; donchian_scalp 18 trades/39%
+win rate/net +$39.71 (thin). Combined ~+$17 net over 17 days - confirms the original backtest
+rejection. Killed the live process + its supervisor (no auto-restart), set `XM_P2_ENABLED=0` in
+`.env`. **`run_p2_forwardtest_bot.ps1` should no longer be included in the "run all bots" relaunch
+pattern** - retired, not paused. (Also this session: `XM_P2_CHAT_ID` was briefly, mistakenly, changed
+to Adrian's personal chat based on stale memory, then reverted back to the shared group chat per the
+2026-12-04 decision below once the mistake was caught - no lasting effect, flagged here for the
+record.)
+Previous: 2026-12-14, CPDS. Adrian reviewed the research below and typed "cpds" - committed
 (`70892c3`), pushed to `origin/feature/settings-editor`, and deployed: `XM_MOM_ENABLED=1` set in
 `.env`, `scripts/run_momentum_bot.ps1` started (crash-restart supervisor), confirmed healthy
 (`MOMENTUM BOT started trading=True markets={NAS100,BTCUSD,US500,GOLD}...`, heartbeat ok,
