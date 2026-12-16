@@ -616,11 +616,19 @@ class DemoTrader:
             exit_price = float(out[-1].price)
             reason = self._close_reason(t, exit_price)
             r_mult = profit / t.risk_money if t.risk_money else 0.0
-            verdict = "WIN" if profit > 0 else ("LOSS" if profit < 0 else "BREAKEVEN")
+            if profit > 0:
+                banner = "🎉🧨💥 WIN 💥🧨🎉"
+                amount_line = f"💰💰 Result: +{profit:.2f} ({r_mult:+.2f}R) 💰💰"
+            elif profit < 0:
+                banner = "😢😭 LOSS 😤"
+                amount_line = f"💸💸 Result: {profit:.2f} ({r_mult:+.2f}R) 💸💸"
+            else:
+                banner = "😐 BREAKEVEN"
+                amount_line = f"Result: {profit:+.2f} ({r_mult:+.2f}R)"
             self.notify(
-                f"TRADE CLOSED (DEMO) {t.symbol} {t.direction} - {verdict} ({reason})\n"
+                f"TRADE CLOSED (DEMO) {t.symbol} {t.direction} - {banner} ({reason})\n"
                 f"Ticket {ticket} | entry {t.entry} -> exit {exit_price}\n"
-                f"Result {profit:+.2f} ({r_mult:+.2f}R)"
+                f"{amount_line}"
             )
             if self.on_closed is not None:
                 try:
