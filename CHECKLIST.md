@@ -1,6 +1,43 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-15. Adrian asked "is there a new promising bot? if not let's ditch all the
+Last updated: 2026-12-16. **Goldmine backtest run on the 5 candidate markets Adrian asked for
+(EURUSD, GER40, NAS100, US30, US500), plus GOLD as a validation check.** New
+`research/goldmine_lab.py` replicates `vwma_div_bot.py`'s live signal cascade exactly (imports
+the real `core_5m_signal`/`h1_bias`/`confirmations_15m`/`swing_stop`/`VwmaDivConfig` and the real
+`ratchet.py` tier functions, rather than reimplementing). Validated the harness first: GOLD armed
+76 setups vs the live bot's own documented 78 - close enough to trust the cascade replication
+(though the resulting PF numbers didn't reproduce the documented reversal-protection improvement,
+likely because the original backtest replayed real recorded fills rather than reconstructed OHLC -
+caveat disclosed, not hidden). **Result: EURUSD/GER40/NAS100/US30 all negative-expectancy; only
+US500 nominally passed (train PF 5.13, test PF 3.24) but on just 15 trades total/5 test trades -
+an isolated spike, not a cluster, per this project's standing robustness discipline. No "Platinum"
+bot built; `vwma_div_bot.py` itself untouched.**
+**Fleet-wide TP/SL now covers every open position, not just the 8 bots' own (Adrian: "why - I
+already instructed the TP and SL in the Goldmine, it should be the same with the rest of the
+bots, make it a general rule").** Root cause: Set 3 "3rd AI" (magics 570050-570057) is a one-time
+semi-automated buy basket, never wired into any bot process or `ratchet.py` - its 2 still-open
+positions (Nvidia, ASMLHolding) had `sl=0.0` and nothing managing them. Adrian chose "flat % stop"
+(via AskUserQuestion) over ATR-based or one-time-only. **Built `src/trading_signal_bot/
+safety_net_bot.py` (9th live process, `scripts/run_safety_net_bot.ps1`):** every poll, scans ALL
+open positions; any whose magic is NOT one of the 8 bots' own (`GOVERNED_MAGICS`, sourced from
+each bot's own constant) is "ungoverned" - if it has no stop, sets one at `XM_SAFETYNET_STOP_PCT`
+(default 8%) from entry, falling back to the same % from CURRENT price if the position already
+moved further against entry than that before the bot ever saw it (the real bug hit live on
+Nvidia - fixed, regression test added); then hands every ungoverned position to the SAME
+`ratchet.manage_open_trades` every other bot's trades already get, via a new minimal
+`_GenericTrader` shim (`DemoTrader` couldn't be reused - it only manages tickets it opened
+itself). Never opens trades - purely a backstop, and it never touches any of the 8 bots' own
+positions. Second real bug fixed live: retcode 10018 (market closed) from the SLTP-modify
+`order_send` was logging as ERROR every ~20s poll for Nvidia/ASML (their exchanges are closed
+during Manila afternoon, confirmed via `session_deals=0`) - reclassified to an expected INFO
+"deferred" log line; will self-resolve once each exchange reopens. 13 new unit tests, all
+passing; ruff clean; full suite still only the same 3 pre-existing unrelated
+`test_vwma_div_bot.py` failures. `XM_SAFETYNET_ENABLED=1`/`XM_SAFETYNET_STOP_PCT=8` live in
+`.env`, documented in `.env.example`. Deployed as the 9th supervised process; confirmed healthy
+via log (correctly deferring Nvidia/ASML, not erroring). Commit `1a42290`, pushed to
+`origin/feature/settings-editor`. (Also included in this commit, carried from the session before:
+win/loss emoji banners on TRADE CLOSED Telegram messages, fleet-wide, in `trader.py`.)
+Previous: 2026-12-15. Adrian asked "is there a new promising bot? if not let's ditch all the
 tests that are a waste of time." Answer: no - nothing has cleared research since Bot 10 (2026-12-14),
 and that archetype's market search is fairly exhausted. **Retired Set 2 "Power of 2" forward-test bot
 (`p2_forwardtest_bot.py`, live since 2026-11-28 "for validation" despite failing research)** based on
@@ -836,6 +873,13 @@ processes on Adrian's PC have been restarted twice this session, most recently o
       supervisor, confirmed healthy on startup (demo account verified, heartbeat ok, open_trades=0).
       Own risk breaker (`XM_MOM_RISK_CAP_PCT`), not in Set 1's shared cap. 12 unit tests, all green.
       Low frequency (~1-2 trades/month/market) - expect it to be quiet for a while.
+- [x] **Safety-net bot (2026-12-16, 9th live process) — `src/trading_signal_bot/safety_net_bot.py`,
+      `scripts/run_safety_net_bot.ps1`.** Not a trading bot - opens nothing. Fleet-wide backstop:
+      any open position (manual, or from a one-off basket like Set 3) whose magic isn't one of the
+      8 bots' own gets a flat `XM_SAFETYNET_STOP_PCT` (8%) stop if it has none, then the same
+      `ratchet.py` ladder every bot's own trades get. See entry at top of file for the Nvidia/ASML
+      bug trail (entry-vs-current-price stop fallback; market-closed 10018 reclassified from ERROR
+      to expected INFO). 13 unit tests, all green.
 
 ### QA
 - [x] Functional tests passed: 240 tests (unit + integration/replay), all green as of 2026-11-26 PM
@@ -863,6 +907,9 @@ processes on Adrian's PC have been restarted twice this session, most recently o
 - [x] `TELEGRAM_CHAT_ID` is the shared group with Jay (restored 2026-11-19); no bot token printed in logs.
       `XM_P2_CHAT_ID` (Power of 2 + 3rd AI) also repointed to this same group chat 2026-12-04 - no longer
       routed to Adrian's personal chat
+- [x] **Every open position now has a stop, not just the 8 bots' own (2026-12-16):** safety-net bot
+      closes the gap a one-off basket (Set 3) or a manual trade would otherwise leave open - see
+      Development entry above
 
 ### Documentation
 - [ ] User Guide — N/A, operator (Adrian) only; runbook knowledge lives in session memory (`xm_status.md`)
