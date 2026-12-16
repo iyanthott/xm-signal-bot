@@ -1,6 +1,30 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-16. **Goldmine backtest run on the 5 candidate markets Adrian asked for
+Last updated: 2026-12-17. **Fleet found completely down (no python/terminal64 processes at all)
+- root cause confirmed via Windows Event Log: a power-off initiated by Adrian on 2026-12-13
+evening, with nothing to auto-restart MT5 or the bots afterward.** This is the same "nothing
+auto-resumes" gap noted on 2026-11-28/2026-12-10/2026-12-14, now recurring for real - fixed
+properly instead of just relaunching manually again. Relaunched MT5 + all 9 bots in **visible**
+PowerShell windows (Adrian asked to actually see the cmd windows, not a hidden background
+process) and verified each one past the poetry-launch step into its real
+`trading_signal_bot.<module>` python process via `Get-CimInstance Win32_Process` command-line
+inspection - not just "I started it," actually confirmed running.
+**Built `scripts/run_all_bots.ps1`** (self-discovering launcher: picks up every
+`scripts/run_*_bot.ps1` except an explicit retired/one-time `$Excluded` list - currently
+`run_p2_forwardtest_bot.ps1` (retired) and `run_m1_bot.ps1` (rejected, never enabled) - so a
+*future* bot that follows the existing `run_<name>_bot.ps1` naming convention gets auto-started
+with nothing to edit in this script; idempotent via a `Get-CimInstance` python command-line check,
+so it's safe to run again without double-launching anything already up). Tested live against the
+already-running fleet: correctly found and skipped all 9, 0 duplicate windows opened.
+**Registered Windows Scheduled Task `XM-Bots-AutoStart`** (At-logon trigger for Adrian's account,
+45s delay, `LogonType Interactive` so the bot windows are actually visible rather than running
+in a hidden session-0 context, `MultipleInstances IgnoreNew` as a second guard against a
+logon-trigger double-fire on top of the script's own idempotency check). Next PC
+reboot/shutdown-and-start should auto-relaunch the whole fleet 45s after Adrian logs in, with no
+manual "run all bots" step needed. **Not yet proven across a real reboot this session** - worth
+confirming after the next genuine restart that the task actually fires and the windows appear.
+
+Previous: 2026-12-16. **Goldmine backtest run on the 5 candidate markets Adrian asked for
 (EURUSD, GER40, NAS100, US30, US500), plus GOLD as a validation check.** New
 `research/goldmine_lab.py` replicates `vwma_div_bot.py`'s live signal cascade exactly (imports
 the real `core_5m_signal`/`h1_bias`/`confirmations_15m`/`swing_stop`/`VwmaDivConfig` and the real
