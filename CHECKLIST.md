@@ -1,6 +1,28 @@
 # CHECKLIST.md — trading-signal-bot ("Poging Kita" bots)
 Living record per CLAUDE.md §7. Updated the same session work ships.
-Last updated: 2026-12-17. **Fleet found completely down (no python/terminal64 processes at all)
+Last updated: 2026-12-17 (CPDS). **Fixed a noisy, alarming "CLOSE/TRADE/PARTIAL CLOSE FAILED ...
+Will retry" Telegram message for an expected, self-resolving condition.** Adrian saw
+`[VBO] CLOSE FAILED BRENT ticket 1076440391: 10018 Market closed. Will retry.` live and asked
+what it meant / why retry instead of just not running when the market's closed. Root cause: a
+known MT5 race - `order_check` (the pre-send market-hours gate `trader.py::_market_closed` uses)
+can say a session is open while the real `order_send` still rejects with 10018, especially for
+commodities like BRENT with narrower sessions than indices/FX. This exact race was already found
+and fixed once, in `safety_net_bot.py` only (quiet INFO "deferred" log, no Telegram alarm) - never
+ported to `trader.py`'s own 4 order-sending call sites, which all 8 Dip/Trend/VBO/CBO/FBD/GAP/
+Goldmine/Momentum bots share. Added the same `elif code == TRADE_RETCODE_MARKET_CLOSED`
+reclassification to `_on_signal` (open), `_close_position`, `_partial_close`, and
+`_modify_stop_loss` - retrying is still correct (the exit condition is still true and the position
+still needs to close the moment the market reopens; pausing the bot instead would leave it
+unmanaged, the exact failure mode the safety-net bot exists to prevent), it just no longer looks
+like an error while it does. 4 new regression tests simulate the race directly (`order_check`
+passes, `order_send` still returns 10018), not just the already-covered pre-check-catches-it case.
+Full suite 398/401 green (same 3 pre-existing unrelated `test_vwma_div_bot.py` failures); ruff/
+mypy clean. Committed `6f06f17`, pushed. **Deployed:** stopped and relaunched exactly the 8
+affected bots (safety_net_bot left untouched - already had this fix, unaffected) via the new
+`run_all_bots.ps1`; confirmed all 9 back up on the fixed code via `Win32_Process` command-line
+inspection, MT5 still responding.
+
+Previous: 2026-12-17 (earlier same day). **Fleet found completely down (no python/terminal64 processes at all)
 - root cause confirmed via Windows Event Log: a power-off initiated by Adrian on 2026-12-13
 evening, with nothing to auto-restart MT5 or the bots afterward.** This is the same "nothing
 auto-resumes" gap noted on 2026-11-28/2026-12-10/2026-12-14, now recurring for real - fixed
