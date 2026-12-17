@@ -392,6 +392,11 @@ class DemoTrader:
             msg = (
                 getattr(result, "comment", "") if result is not None else str(self.mt5.last_error())
             )
+            if code == getattr(self.mt5, "TRADE_RETCODE_MARKET_CLOSED", 10018):
+                # order_check (above) doesn't always catch this even though order_send does -
+                # defer quietly rather than alarm; the next signal poll tries again.
+                self._logger.info("trade deferred for %s: market closed (order_send)", signal.symbol)
+                return
             self._logger.error("order rejected %s: %s %s", signal.symbol, code, msg)
             self.notify(f"TRADE FAILED {signal.symbol} {signal.direction.value}: {code} {msg}")
             return
@@ -462,6 +467,12 @@ class DemoTrader:
             msg = (
                 getattr(result, "comment", "") if result is not None else str(self.mt5.last_error())
             )
+            if code == getattr(self.mt5, "TRADE_RETCODE_MARKET_CLOSED", 10018):
+                # order_check (above) doesn't always catch this even though order_send does -
+                # defer quietly rather than alarm; it retries every poll and goes through once
+                # the market reopens.
+                self._logger.info("close deferred for %s: market closed (order_send)", ticket)
+                return False
             self._logger.error("close rejected %s: %s %s", ticket, code, msg)
             self.notify(f"CLOSE FAILED {t.symbol} ticket {ticket}: {code} {msg}. Will retry.")
             return False
@@ -517,6 +528,9 @@ class DemoTrader:
             msg = (
                 getattr(result, "comment", "") if result is not None else str(self.mt5.last_error())
             )
+            if code == getattr(self.mt5, "TRADE_RETCODE_MARKET_CLOSED", 10018):
+                self._logger.info("partial close deferred for %s: market closed (order_send)", ticket)
+                return False
             self._logger.error("partial close rejected %s: %s %s", ticket, code, msg)
             self.notify(f"PARTIAL CLOSE FAILED {t.symbol} ticket {ticket}: {code} {msg}")
             return False
@@ -565,6 +579,9 @@ class DemoTrader:
             msg = (
                 getattr(result, "comment", "") if result is not None else str(self.mt5.last_error())
             )
+            if code == getattr(self.mt5, "TRADE_RETCODE_MARKET_CLOSED", 10018):
+                self._logger.info("stop-loss modify deferred for %s: market closed (order_send)", ticket)
+                return False
             self._logger.error("stop-loss modify rejected %s: %s %s", ticket, code, msg)
             return False
         t.sl = new_sl

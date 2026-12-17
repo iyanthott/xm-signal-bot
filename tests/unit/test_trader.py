@@ -406,3 +406,50 @@ def test_market_closed_defers_stop_loss_modify_quietly(tmp_path):
     mt5.market_closed = True
     assert t.modify_stop_loss(555, 2000.10) is False
     assert t.open_trades()[0].sl != pytest.approx(2000.10)  # unchanged, nothing was sent
+
+
+# order_check passing doesn't guarantee order_send will too - confirmed live (the VBO/BRENT
+# "CLOSE FAILED ... Will retry" Telegram alarm Adrian saw, 2026-12-17) even though order_check
+# (above) said the session was open. These simulate that race by leaving mt5.market_closed False
+# (order_check passes) while mt5.retcode is 10018 (order_send rejects anyway) - the same gap
+# already fixed once for safety_net_bot.py but never ported to trader.py's own 4 call sites.
+MARKET_CLOSED = 10018
+
+
+def test_market_closed_on_send_defers_new_trade_quietly(tmp_path):
+    mt5 = FakeMT5()
+    mt5.retcode = MARKET_CLOSED
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    assert len(mt5.sent) == 1  # order_send WAS attempted (order_check said it was fine)
+    assert msgs == []  # but the rejection is deferred quietly, not alarmed as "TRADE FAILED"
+
+
+def test_market_closed_on_send_defers_close_quietly(tmp_path):
+    mt5 = FakeMT5()
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    msgs.clear()
+    mt5.retcode = MARKET_CLOSED
+    assert t.close_position(555, "exit rule") is False
+    assert msgs == []  # no "CLOSE FAILED ... Will retry" alarm for an expected, retrying condition
+
+
+def test_market_closed_on_send_defers_partial_close_quietly(tmp_path):
+    mt5 = FakeMT5()
+    t, msgs = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    msgs.clear()
+    mt5.retcode = MARKET_CLOSED
+    assert t.partial_close(555, 0.1, "TP1") is False
+    assert msgs == []
+    assert t.open_trades()[0].volume == pytest.approx(0.2)  # untouched
+
+
+def test_market_closed_on_send_defers_stop_loss_modify_quietly(tmp_path):
+    mt5 = FakeMT5()
+    t, _ = make_trader(tmp_path, mt5)
+    t.on_signal(make_signal())
+    mt5.retcode = MARKET_CLOSED
+    assert t.modify_stop_loss(555, 2000.10) is False
+    assert t.open_trades()[0].sl != pytest.approx(2000.10)  # unchanged
